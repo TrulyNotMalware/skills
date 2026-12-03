@@ -1,9 +1,10 @@
 # Idioms and silent pitfalls
 
-Applies to Kotlin 2.4.10 on JVM 21. Each pitfall names what reports it: a compiler diagnostic, a
-detekt rule, or **nothing**; ktlint 1.8 reports none of them. detekt notes follow
-[types](types.md): "type resolution" means detekt 2.0 with `--analysis-mode full`, and "opt-in"
-means inactive in the default configuration. The ones marked **nothing** need review and tests.
+Applies to Kotlin 2.5.0 on JVM 21 (runtime results also on JVM 25). Each pitfall names what
+reports it: a compiler diagnostic, a detekt rule, or **nothing**; ktlint 1.8 reports none of them.
+detekt notes follow [types](types.md): "type resolution" means detekt 2.0 with
+`--analysis-mode full`, and "opt-in" means inactive in the default configuration. The ones marked
+**nothing** need review and tests.
 
 Contents: [Prefer the direct construct](#prefer-the-direct-construct) · [Collections](#collections) ·
 [`when` and enums](#when-and-enums) · [Scope functions and lambdas](#scope-functions-and-lambdas) ·
@@ -95,7 +96,7 @@ loop.
   **no** warning: the first matching branch wins.
 - `Status.valueOf("UNKNOWN")` throws `IllegalArgumentException` ("No enum constant ..."). Parse
   external input with `Status.entries.firstOrNull { it.name == raw }`. Prefer `entries` to
-  `values()`: `values()` allocates a new array on every call (no warning in Kotlin 2.4).
+  `values()`: `values()` allocates a new array on every call (no warning in Kotlin 2.5).
 
 ## Scope functions and lambdas
 
@@ -128,16 +129,26 @@ Calling one as a statement throws the result away and leaves the receiver unchan
 an eager `map` or `filter` still runs, side effects included. Use `forEach` when only the side
 effect is wanted.
 
-- By default neither the compiler nor ktlint reports it, and detekt only for the return types below.
-- The compiler reports it with `-Xreturn-value-checker=check` (Kotlin 2.4): `RETURN_VALUE_NOT_USED`
-  for `map`, `filter`, `sorted`, `plus`, `trim`, `replace` and `Sequence.map`. It does not flag
-  `MutableList.add` or `copy()`; `=full` also flags `copy()`.
+- ktlint does not report it, and detekt only for the return types below.
+- **Kotlin 2.5 reports it by default**: the unused return value checker runs in `check` mode and
+  warns `RETURN_VALUE_NOT_USED` for standard library calls such as `map`, `filter`, `sorted`,
+  `plus`, `trim`, `replace`, `first`, `toList` and `Sequence.map`, and also for `getOrPut` and
+  `takeIf` used as statements. It does not flag `MutableList.add`, `MutableMap.put`/`remove`,
+  `StringBuilder.append`, Java methods such as `computeIfAbsent`, `copy()`, or the module's own
+  functions. `=full` adds `copy()` and the module's own functions (`@IgnorableReturnValue` exempts
+  one); own functions in a file or class annotated `@MustUseReturnValues` are checked in the
+  default mode too. Discard a result on purpose with `val _ = cache.getOrPut(key) { load(key) }`.
 
   ```kotlin
   kotlin {
-      compilerOptions { freeCompilerArgs.add("-Xreturn-value-checker=check") }
+      compilerOptions { freeCompilerArgs.add("-Xreturn-value-checker=full") }
   }
   ```
+
+  The Kotlin Gradle plugin 2.5 also has experimental `returnValueCheckerMode` and
+  `returnValueCheckerModeForTests` properties (opt-in `ExperimentalKotlinGradlePluginApi`).
+- Kotlin 2.4 reports the same `check` set only with `-Xreturn-value-checker=check` (`val _ =`
+  then compiles too), and a Kotlin 2.5 compiler with `-language-version 2.4` has the checker off.
 
 - detekt `IgnoredReturnValue` (default, type resolution) checks functions annotated
   `@CheckReturnValue` and functions returning `Sequence`, `*Flow` or `*Stream` (detekt 2.0 also
@@ -154,13 +165,16 @@ effect is wanted.
   `UnnamedParameterUse` (opt-in, type resolution) reports arguments whose variable name matches a
   different parameter. No rule reports a bare `true`/`false` argument.
 - **Destructuring is positional.** `val (y, x) = point` assigns `point.x` to `y`; if a data class
-  reorders its properties, every destructuring call site swaps values without an error. Kotlin 2.4
-  has an experimental `-Xname-based-destructuring`: `=name-mismatch` warns
-  (`DESTRUCTURING_SHORT_FORM_NAME_MISMATCH`, also on ordinary `for ((id, fn) in pairs)` loops) and
-  `=complete` binds by name, which breaks `val (a, b) = pair`; with the flag, `val [a, b] = pair`
-  is the positional form. Prefer property access (`point.x`) for classes with several properties
-  of one type; without the flag, keep destructuring for `Pair`, `Map.Entry` and short lambdas,
-  where position is the meaning.
+  reorders its properties, every destructuring call site swaps values without an error, and
+  Kotlin 2.5 does not warn by default. Kotlin 2.5 at language version 2.5 also accepts, without a
+  flag, the positional bracket form `val [a, b] = pair` and the name-based full form `(val y, val x) = point`, which
+  binds by property name (`y` gets `point.y`; `(val top = y) = point` renames). Opt-in
+  `-Xname-based-destructuring=name-mismatch` warns (`DESTRUCTURING_SHORT_FORM_NAME_MISMATCH`, also
+  on ordinary `for ((id, fn) in pairs)` loops), and `=complete` makes `val (a, b)` bind by name,
+  which breaks `val (a, b) = pair` (`UNRESOLVED_REFERENCE`). Prefer property access (`point.x`) or
+  the name-based form for classes with several properties of one type; keep positional
+  destructuring for `Pair`, `Map.Entry` and short lambdas, where position is the meaning. ktlint
+  1.8 cannot parse the two new forms ([tooling](classes-errors.md#tooling)).
 
 ## Numbers
 
@@ -204,7 +218,7 @@ effect is wanted.
   (`"a.b".split(".")` is `[a, b]`); `split(Regex("."))` splits on every character.
 - `lowercase()` and `uppercase()` are locale-invariant. `lowercase(Locale.getDefault())` and Java's
   `toLowerCase()` follow the default locale (Turkish: `"TITLE"` becomes `"tıtle"`); Kotlin's
-  `toLowerCase()` is a compile error (`DEPRECATION_ERROR`) in Kotlin 2.4.
+  `toLowerCase()` is a compile error (`DEPRECATION_ERROR`) in Kotlin 2.5.
 - **`format` uses the default locale.** `"%.2f".format(1.5)` is `"1,50"` under `Locale.GERMANY`,
   and parsing it back with `toDouble()` throws. Pass `Locale.ROOT` for machine-readable output
   (`"%.2f".format(Locale.ROOT, value)`). detekt `ImplicitDefaultLocale` (default) reports

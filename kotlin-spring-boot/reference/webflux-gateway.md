@@ -2,10 +2,13 @@
 
 Reactive request pipelines in Kotlin: `WebFilter`s, Spring Cloud Gateway (Server WebFlux) global
 and route filters, coroutine filters written with `mono { }`, Spring Security on WebFlux, and tests
-that run the real filter chain. Measured on Boot 4.1.0, Spring Cloud 2025.1.2 (Gateway Server
-WebFlux 5.0.2), Spring Security 7.1.0, Reactor 3.8.6, kotlinx-coroutines 1.10.2, Kotest 6.2.0,
-2026-10-14. Servlet-side security (filter chains, webhook filters) is in [security](security.md);
-coroutine rules that apply everywhere (cancellation, dispatchers) are in [coroutines](coroutines.md).
+that run the real filter chain. Measured on Boot 4.2.0, Spring Cloud 2026.0.0 (Gateway Server
+WebFlux 5.1.0), Spring Security 7.2.0, Reactor 3.9.0, kotlinx-coroutines 1.11.0, Kotlin 2.5.0 and
+Kotest 6.2.7 (verified 2026-12-03). An earlier run on Boot 4.1.0, Spring Cloud 2025.1.2 (Gateway
+5.0.2) and Security 7.1.0 agreed wherever both measured the same case, except where a statement names
+both versions; statements marked "not re-run" keep that earlier measurement. Servlet-side security
+(filter chains, webhook filters) is in [security](security.md); coroutine rules that apply everywhere
+(cancellation, dispatchers) are in [coroutines](coroutines.md).
 
 Contents: [Where each filter runs](#where-each-filter-runs) ·
 [Call the rest of the chain once](#call-the-rest-of-the-chain-once) ·
@@ -72,10 +75,10 @@ ReactiveSecurityContextHolder.getContext()
   the connection once the response is written (every time, without a `Connection: close` header). The
   request itself still gets its status; the *next* request on that keep-alive connection can fail with
   "Connection prematurely closed BEFORE response" or a connection reset. How often depends on the
-  client and the timing, not on where the failing filter sits: 13–15 of 30 back-to-back requests with
-  Reactor Netty or `WebTestClient`, 0–1 of 30 after a 1 ms pause and none after 2 ms or more. The JDK
-  `HttpClient` showed no failures for GET only because it retries an idempotent request once on a
-  closed pooled connection; a POST failed as often (14–15 of 30).
+  client and the timing, not on where the failing filter sits: 12–15 of 30 back-to-back requests with
+  Reactor Netty or `WebTestClient`, 0–1 of 30 after a 1 ms pause and none after 2 ms or more (three
+  runs, macOS). The JDK `HttpClient` showed no failures for GET only because it retries an idempotent
+  request once on a closed pooled connection; a POST failed as often (13–15 of 30).
 - The same applies to `.then(chain.filter(...))` after another `chain.filter`, and to any
   `Mono<Void>` followed by `switchIfEmpty`/`defaultIfEmpty` that expects a value.
 - **Add response headers in `exchange.response.beforeCommit { }`**, registered before
@@ -137,18 +140,27 @@ override fun filter(exchange: ServerWebExchange, chain: GatewayFilterChain): Mon
   `mono { }` would emit that `Mono` as its value and `.then()` would drop it: the status is set, the
   body is never written, and neither the compiler nor the log warns.
 - A bare `mono { }` starts on `Dispatchers.Default`, so the body and the rest of the chain run on that
-  pool. (With Spring Security in front and its default session-backed request cache, gateway filters
-  already run on Reactor's `parallel` threads rather than the Netty event loop, also in a bearer-token
-  `oauth2ResourceServer` chain: the request cache's `getSession()` creates an in-memory session,
-  which continues on `parallel` (measured without a session cookie, which a stateless gateway never
-  sets; retrieving an existing session does not switch). A no-op request cache removes that switch,
-  and a bearer or `permitAll` chain then stays on the event loop; with HTTP Basic the password check
-  (`UserDetailsRepositoryReactiveAuthenticationManager`, default scheduler) has already moved the
-  request to `boundedElastic`, and it stays there. A missing-token 401 still commences on `parallel`
-  unless the security context repository is `NoOpServerSecurityContextRepository` too.)
-  `mono(Dispatchers.Unconfined) { }` stays on the calling thread (Spring runs suspend handler methods
-  the same way); use it only when the body never blocks
-  ([coroutines](coroutines.md#dispatchers-and-blocking-code)).
+  pool. `mono(Dispatchers.Unconfined) { }` stays on the calling thread (Spring runs suspend handler
+  methods the same way); use it only when the body never blocks
+  ([coroutines](coroutines.md#dispatchers-and-blocking-code)). With Spring Security in front, that
+  thread is often not the Netty event loop: a `getSession()` that has to create a session continues
+  on Reactor's `parallel` threads (`InMemoryWebSessionStore` creates it on `boundedElastic` and
+  publishes on `parallel`, from source). Threads measured (Security 7.2.0) in a gateway filter that
+  reads `ReactiveSecurityContextHolder`, or committing the 401, without a session cookie (a stateless
+  gateway never sets one):
+
+  | Security chain | Bearer token | HTTP Basic | Anonymous on a `permitAll` route | 401 for a missing token |
+  |---|---|---|---|---|
+  | Defaults | `parallel` | `parallel` | `parallel` | `parallel` |
+  | `NoOpServerRequestCache` | event loop | `boundedElastic` | `parallel` | `parallel` |
+  | `NoOpServerRequestCache` and `NoOpServerSecurityContextRepository` | event loop | not run | event loop | event loop |
+
+  The default request cache calls `getSession()` on every request. The default security context
+  repository calls it when something reads the context of a request that is not authenticated yet:
+  a filter on a `permitAll` route (the chain stays on the event loop until that read) or the
+  missing-token 401. The HTTP Basic password check (`UserDetailsRepositoryReactiveAuthenticationManager`,
+  default scheduler) moves the request to `boundedElastic`. Retrieving an existing session did not
+  switch (Security 7.1.0, not re-run).
 - `runCatching { suspendCall() }` inside the checks has the same problem: it turns the deadline's
   cancellation into a `Result.failure` and runs the failure branch (logging, fallback counters) after
   the deadline already decided. On a `CancellationException` failure, call
@@ -158,18 +170,19 @@ override fun filter(exchange: ServerWebExchange, chain: GatewayFilterChain): Mon
 
 ## Gateway defaults that fail quietly
 
-Gateway Server WebFlux 5.0, measured over real sockets:
+Gateway Server WebFlux 5.1.0 (5.0.2 behaved the same except where a row names both), measured over
+real sockets:
 
 | Setting | Default behaviour |
 |---|---|
 | Property prefix | Only `spring.cloud.gateway.server.webflux.*` is bound. Routes, `globalcors` or `httpclient` under the old `spring.cloud.gateway.*` are ignored without a warning: no routes, every request 404 |
 | `CircuitBreaker` route filter (Resilience4j) | Adds a **1 s** time limiter: a slower backend gets **504** at about 1 s and the backend call is cancelled. Raise it per breaker: `resilience4j.timelimiter.instances.<name>.timeout-duration` |
 | `httpclient.response-timeout` | Unset: no gateway-level timeout at all (a 10 s backend still answered 200). Set it, globally or per route (`response-timeout` metadata) |
-| `trusted-proxies` | Unset: the backend receives **no** `X-Forwarded-*`/`Forwarded` headers, and client-sent ones are stripped. Set to a regex matching the immediate peer: the gateway adds them. Client-sent `X-Forwarded-Host`/`-Proto`/`-Port`/`-Prefix` are **kept and appended to**. A client-sent `X-Forwarded-For` header survives only when its whole value matches the regex (one header `10.1.2.3, 10.4.5.6` is dropped even when both addresses match), and a `Forwarded` element only when its `for` matches, its `host` and `proto` kept as sent; an element without `for` is always dropped. A real client IP added by an upstream proxy outside the regex is lost, while forged values inside it survive. `.*` keeps every `X-Forwarded-For` (`<client value>,<peer>`) and every `Forwarded` element that has a `for`. Use a narrow regex, and do not let backends trust the leftmost entry |
+| `trusted-proxies` | Unset: the backend receives **no** `X-Forwarded-*`/`Forwarded` headers, and client-sent ones are stripped. Set: the gateway adds its own for the immediate peer. When the peer does not match the regex, client-sent ones are stripped (5.1.0 still adds its own then; 5.0 added none, from the release notes). When it matches, client-sent `X-Forwarded-Host`/`-Proto`/`-Port`/`-Prefix` are **kept and appended to**. Of a client-sent `X-Forwarded-For`, 5.1.0 keeps each comma-separated entry that matches the regex (`1.2.3.4, 10.4.5.6` with a `127\.0\.0\.1\|10\.\d+\.\d+\.\d+` (peer and entries) pattern arrives as `10.4.5.6,<peer>`; the regex must match the whole address, so `10\.` alone matches nothing); 5.0.2 dropped the whole header unless its whole value matched. A `Forwarded` element survives only when its `for` matches, its `host` and `proto` kept as sent; an element without `for` is always dropped. A real client IP added by an upstream proxy outside the regex is lost, while forged values inside it survive. `.*` keeps every `X-Forwarded-For` entry (`<client value>,<peer>`) and every `Forwarded` element that has a `for`. Use a narrow regex, and do not let backends trust the leftmost entry |
 
 The starter is `spring-cloud-starter-gateway-server-webflux`; the client IP for per-IP limits comes
 from a `RemoteAddressResolver` such as `XForwardedRemoteAddressResolver.maxTrustedIndex(n)`, which
-counts trusted hops from the right.
+counts trusted hops from the right (from the Javadoc, not run).
 
 ## Raw and decoded paths
 
@@ -280,9 +293,15 @@ Imports: `org.springframework.cloud.gateway.event.RefreshRoutesResultEvent`,
 `org.springframework.web.cors.reactive.CorsConfigurationSource` and `UrlBasedCorsConfigurationSource`,
 `org.springframework.web.cors.CorsConfiguration`. Per-route `cors` metadata is still not copied.
 
+The `@Bean` alone already does it: the reactive chain's CORS support is on unless the chain calls
+`cors { disable() }`, and without a `configurationSource` it uses the `CorsConfigurationSource` bean
+(`ServerHttpSecurity.CorsSpec`, from source). A chain with no `cors { }` and `GlobalCorsSource` as a
+bean answered like the one above, refresh included (Security 7.2.0). The flip side: a
+`CorsConfigurationSource` bean declared for any other purpose is applied by the security chain too.
+
 ## Reactive security defaults and JWT
 
-Measured on Spring Security 7.1.0 with `oauth2ResourceServer { jwt { } }`:
+Measured on Spring Security 7.2.0 (and earlier on 7.1.0, same results) with `oauth2ResourceServer { jwt { } }`:
 
 - **CSRF is on unless you disable it.** Requests that carry a bearer token skip it, so authenticated
   calls work, but a token-less `POST` to a `permitAll` route (login, token refresh, a webhook) gets
@@ -293,13 +312,13 @@ Measured on Spring Security 7.1.0 with `oauth2ResourceServer { jwt { } }`:
   **401** `invalid_token`. Only a request without a bearer token passes. Clients must not attach a
   stale token to login or refresh calls (or give those paths a chain without `oauth2ResourceServer`).
 - **A decoder you build yourself checks neither `iss` nor `aud`.** Besides the signature, its default
-  validator (`JwtValidators.createDefault()`, Security 7.1.0) checks only `exp`/`nbf` (60 s clock
-  skew; a token without `exp` never expires), a `typ` header of `JWT` or none, and the
+  validator (`JwtValidators.createDefault()`, Security 7.2.0) checks only `exp`/`nbf` (60 s clock
+  skew: expired 30 s ago passes, 90 s ago fails; a token without `exp` never expires), a `typ` header of `JWT` or none, and the
   client-certificate thumbprint of a token bound with `cnf.x5t#S256` (401 when the request has no
   client certificate).
-  `NimbusReactiveJwtDecoder.withJwkSetUri(...).build()` accepted a wrong and a missing `aud` (200),
-  and `spring.security.oauth2.resourceserver.jwt.audiences`/`issuer-uri` configure only Boot's own
-  decoder bean, never yours. Set the validators on each decoder:
+  `NimbusReactiveJwtDecoder.withJwkSetUri(...).build()` accepted a wrong and a missing `aud` and a
+  foreign `iss` (200), also with `spring.security.oauth2.resourceserver.jwt.audiences` and `issuer-uri`
+  set: those configure only Boot's own decoder bean, never yours. Set the validators on each decoder:
   `decoder.setJwtValidator(DelegatingOAuth2TokenValidator(JwtValidators.createDefaultWithIssuer(issuer), JwtClaimValidator<List<String>>(JwtClaimNames.AUD) { aud -> expectedAudience in aud }))`
   (wrong or missing `aud` then 401 "The aud claim is not valid"). The audience advice in
   [security](security.md#jwt-resource-server) applies the same way.
@@ -335,15 +354,15 @@ Measured on Spring Security 7.1.0 with `oauth2ResourceServer { jwt { } }`:
   An unknown issuer then yields an empty `Mono` and a 401. Each manager's decoder needs its own
   validators (above).
 - **JWK fetch timeouts:** without `.webClient(...)` the decoder uses `WebClient.create()`, which has no
-  response timeout (a JWK endpoint that never answered was still pending when the probe stopped at
-  60 s). Pass a `WebClient` built from the injected `WebClient.Builder` with a
+  response timeout (a JWK endpoint that never answered was still pending when the client gave up at
+  65 s). Pass a `WebClient` built from the injected `WebClient.Builder` with a
   `ReactorClientHttpConnector` whose `HttpClient` sets a connect timeout and a `responseTimeout`
   ([http-clients](http-clients.md)). Boot 4 defines that builder bean in `spring-boot-webclient`
   (`spring-boot-starter-webclient`); the gateway starter alone does not bring it, so require it or
   build one with `WebClient.builder()`. A fetch that times out fails the request with 500 ("Could not
-  obtain the keys"), on a `permitAll` route too when the request carries a bearer token.
-- **Unknown `kid` refetches every time** (Spring Security 7.1.0: 5 tokens with random `kid`s made 5
-  JWK-set requests; `ReactiveRemoteJWKSource.get` re-downloads the set whenever the cached one has no
+  obtain the keys" in the log), on a `permitAll` route too when the request carries a bearer token.
+- **Unknown `kid` refetches every time** (Spring Security 7.2.0: 5 tokens with random `kid`s made 5
+  JWK-set requests, with Boot's decoder and with a hand-built one; `ReactiveRemoteJWKSource.get` re-downloads the set whenever the cached one has no
   matching key, with no cooldown). Tokens carrying a valid `iss` and random `kid`s make one JWK-set request each,
   and a rate limiter written as a `GlobalFilter` never sees them (they fail in stage 1). Limit before
   authentication (a `WebFilter` ordered before `-100`) or supply a JWK source with a refresh cooldown
@@ -441,12 +460,13 @@ class GatewayChainSpec : BehaviorSpec() {
 - Agent compares `pathWithinApplication().value()` with a configured path - percent-encoded variants pass the matchers and reach the backend but skip the check.
 - Agent configures `globalcors` and expects CORS on Security's 401 - stage 1 responses never reach the gateway's CORS handling; add `cors { }` to the security chain.
 - Agent copies `globalcors` into the security chain and later changes the origins with `/actuator/refresh` - the gateway refreshes, the chain keeps the startup copy and answers first; copy again on `RefreshRoutesResultEvent`.
-- Agent switches to `NoOpServerRequestCache` to keep gateway filters on the event loop under HTTP Basic - the default password check has already moved the request to `boundedElastic`; it works for bearer and `permitAll` chains.
+- Agent declares a `CorsConfigurationSource` bean for another purpose in a reactive security app - the security chain applies it even without `cors { }`.
+- Agent switches to `NoOpServerRequestCache` to keep gateway filters on the event loop under HTTP Basic - the default password check has already moved the request to `boundedElastic`; it works for bearer tokens, and for anonymous requests only with `NoOpServerSecurityContextRepository` as well.
 - Agent imports `org.springframework.security.config.annotation.web.invoke` in a WebFlux app - that is the servlet DSL; use `org.springframework.security.config.web.server.invoke`.
 - Agent uses `fromTrustedIssuers` with JWK-set-only issuers - it requires OIDC discovery or RFC 8414 metadata; build the managers with the constructor.
 - Agent puts `@Order` on the `@Bean` method of a lambda `GlobalFilter` - the gateway ignores it and runs the filter last, just before routing.
 - Agent adds response headers after the chain (`chain.filter(exchange).then(Mono.fromRunnable { })`) - before `NettyWriteResponseFilter` the response is already committed; use `beforeCommit`.
-- Agent copies routes or CORS under `spring.cloud.gateway.*` from older docs - Gateway 5.0 binds only `spring.cloud.gateway.server.webflux.*`; the old keys are ignored silently.
+- Agent copies routes or CORS under `spring.cloud.gateway.*` from older docs - Gateway 5.0 and 5.1 bind only `spring.cloud.gateway.server.webflux.*`; the old keys are ignored silently.
 - Agent adds the `CircuitBreaker` route filter without a time limiter setting - every backend slower than 1 s gets 504.
 - Agent sets `trusted-proxies: ".*"` - client-sent `X-Forwarded-*` values are kept and appended, so the leftmost entry is attacker-controlled.
 - Agent leaves CSRF on in a bearer-token gateway - token-less POSTs to `permitAll` routes (login) get 403.

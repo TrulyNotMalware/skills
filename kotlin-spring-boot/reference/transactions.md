@@ -2,7 +2,9 @@
 
 Declarative transactions work through proxies. Most Kotlin-specific failures come from what the
 proxy cannot see: final members, self-calls, exception types that do not trigger rollback, and
-threads that change under coroutines. API names below were checked against Spring Framework 7.0.
+threads that change under coroutines. API names below were checked against Spring Framework 7.0 and
+7.1. Statements that name 7.1.0 (Boot 4.2.0) were re-run there; not re-run on 4.2: the
+`REQUIRES_NEW` pool exhaustion, `rollbackOn = ALL_EXCEPTIONS`, and the coroutine notes.
 
 Contents: [Boundaries](#boundaries) · [Proxy rules in Kotlin](#proxy-rules-in-kotlin) ·
 [Rollback rules](#rollback-rules) · [Propagation](#propagation) ·
@@ -100,9 +102,9 @@ Check which approach the project already uses before adding a new one.
 - Never use `noRollbackFor` to survive an optimistic-lock failure. The persistence context is no
   longer usable; retry the whole unit in a new transaction.
 - When the callback throws and the **rollback itself fails**, `TransactionTemplate.rollbackOnException`
-  throws the rollback failure instead of the original (Framework 7.0.9). A `TransactionSystemException`
+  throws the rollback failure instead of the original (Framework 7.0.9 and 7.1.0). A `TransactionSystemException`
   still carries the original as `applicationException`, but `JpaTransactionManager.doRollback` first asks
-  the JPA dialect, which turns a `PersistenceException` into a `DataAccessException` that only *logs* the
+  the JPA dialect (unchanged in the 7.1.0 source), which turns a `PersistenceException` into a `DataAccessException` that only *logs* the
   original ("Application exception overridden by rollback exception"). A wrapper that turns exceptions
   into results must record the original in the callback and rethrow it when `execute` fails, or an
   `Error` from the action ends as a logged `Result.failure`. See
@@ -151,18 +153,18 @@ class OrderStatusFacade(private val orderService: OrderService) {
   `spring-retry` integration unless the task is to migrate it.
 - Every attempt needs a fresh transaction. Framework 7 registers retry advice **before** existing
   advisors, so `@Retryable` and `@Transactional` on the same externally called method works: each
-  attempt opens a new transaction (verified on 7.0.9). A separate facade bean, as above, makes the
+  attempt opens a new transaction (verified on 7.0.9 and 7.1.0). A separate facade bean, as above, makes the
   boundary explicit and is the clearer choice when reviewing.
 - Either way, the **caller** of the retrying method must not already hold a transaction. Each
   attempt would then join (`REQUIRED`) the caller's transaction, which is already rollback-only after
-  the first failure.
+  the first failure (7.1.0: the second attempt joined and the call ended in `UnexpectedRollbackException`).
 - `maxRetries` counts retries **after** the first call: `maxRetries = 3` means up to 4 invocations.
-  When `@Retryable` gives up, the caller receives the last original exception (not wrapped).
+  When `@Retryable` gives up, the caller receives the last original exception (not wrapped; 7.1.0).
 - Programmatic `RetryTemplate` (Framework 7) wraps the failure in `RetryException` when retries end,
   including exceptions that were never retryable. Inspect `cause` (or the suppressed exceptions)
   instead of catching the original type around `execute`.
 - `RetryPolicy.Builder.includes(...)` and `excludes(...)` are matched against the **whole cause chain**
-  (`ExceptionTypeFilter.match(throwable, true)`, Framework 7.0.9). `includes(Exception::class.java)` therefore
+  (`ExceptionTypeFilter.match(throwable, true)`, Framework 7.0.9 and 7.1.0). `includes(Exception::class.java)` therefore
   also retries an `Error` whose cause is an `Exception` (`ExceptionInInitializerError`, a `LinkageError`
   built with a cause). Add `excludes(Error::class.java)` when an `Error` must never be retried; it then
   comes back after one attempt as `RetryException` with the `Error` as `cause`, and the earlier attempts
@@ -193,16 +195,18 @@ class OrderNotifications(private val mailer: Mailer) {
   transaction and publish it separately.
 - An exception thrown from an `AFTER_COMMIT` `@TransactionalEventListener` does **not** reach the
   caller. These listeners run in the synchronization's `afterCompletion` callback, whose failures
-  Spring catches and only logs (Framework 7.0.9). The failure is silent unless you record it: add
+  Spring catches and only logs (Framework 7.0.9 and 7.1.0). The failure is silent unless you record it: add
   metrics or alerting on the listener, or use an outbox. (Custom `TransactionSynchronization.afterCommit()`
   callbacks are different; do not generalize from one to the other.)
 - Database writes inside an `AFTER_COMMIT` listener need a new transaction: annotate the listener
   `@Transactional(propagation = Propagation.REQUIRES_NEW)` (Framework 6.1+). Plain `@Transactional`
-  on an `AFTER_COMMIT` listener is rejected at startup (a `BEFORE_COMMIT` listener accepts it).
+  on an `AFTER_COMMIT` listener is rejected at startup ("must not be annotated with @Transactional
+  unless when declared as REQUIRES_NEW or NOT_SUPPORTED"; a `BEFORE_COMMIT` listener accepts it;
+  Framework 7.1.0).
 - **A synchronous `AFTER_COMMIT` listener still holds the committed transaction's connection.**
   Spring runs these listeners in `afterCompletion`, before `cleanupAfterCompletion` releases the
-  connection (Framework 7.0.9; custom `afterCommit()` callbacks run before the release too, from
-  source). Observed on Boot 4.1.1 with `open-in-view` off and the service called directly: Hikari
+  connection (Framework 7.0.9 and 7.1.0; custom `afterCommit()` callbacks run before the release too, from
+  source). Observed on Boot 4.1.1 and 4.2.0 with `open-in-view` off and the service called directly: Hikari
   active stayed at 1 for the whole listener, with JPA defaults and with a plain JDBC transaction
   manager, so a slow call in the listener keeps a pooled connection and the request thread busy. A
   `REQUIRES_NEW` write in the listener takes a second connection (active 2). With a one-connection pool
@@ -219,15 +223,20 @@ class OrderNotifications(private val mailer: Mailer) {
 - Without an active transaction the listener is skipped by default (`fallbackExecution = false`).
 - **`@TransactionalEventListener` is transactional only where a `TransactionalEventListenerFactory`
   is registered.** Boot's transaction auto-configuration (`@EnableTransactionManagement`) does that;
-  a hand-built `AnnotationConfigApplicationContext` with `registerBean` does not, and the annotated
-  method then runs as a plain `@EventListener`: at publish time, inside the publishing transaction,
-  and also when that transaction rolls back (Framework 7.0.9). Register the factory, or import
-  `@EnableTransactionManagement`, before asserting after-commit behaviour there; see
+  a hand-built `AnnotationConfigApplicationContext` does not. There the default listener factory
+  handles the method and honours `fallbackExecution` (an alias of `@EventListener.defaultExecution`,
+  Framework 6.2+): with the default `false` the listener **never runs**, neither after commit nor on
+  rollback; with `fallbackExecution = true` it runs as a plain `@EventListener`, at publish time,
+  inside the publishing transaction, and also when that transaction rolls back (Framework 7.0.9 and
+  7.1.0, run). Register the factory (`ctx.registerBean<TransactionalEventListenerFactory>()`, the Kotlin
+  extension from `org.springframework.context.support`; the Java `registerBean(Class)` call with no
+  further arguments is an overload ambiguity in Kotlin), or import `@EnableTransactionManagement`,
+  before asserting after-commit behaviour there; see
   [testing](testing.md#transactions-time-and-concurrency-in-tests).
 - An application-wide asynchronous `ApplicationEventMulticaster` (one given a task executor) makes
   every plain `@EventListener` run on the executor, outside the publisher's transaction.
-  `@TransactionalEventListener`s are still invoked on the publishing thread (Framework 6.1+); `@Async`
-  on one is what moves its work to another thread.
+  `@TransactionalEventListener`s are still invoked on the publishing thread (Framework 6.1+; run on
+  7.1.0); `@Async` on one is what moves its work to another thread.
 - `order.id!!` is safe only after the ID is generated. With `GenerationType.UUID` that happens on
   persist. Publish after `save()` for new entities.
 
@@ -241,9 +250,9 @@ transactionTemplate.executeWithoutResult { orderRepository.deleteById(id) }
 ```
 
 - The result's nullability follows the lambda (Framework 7, JSpecify:
-  `<T extends @Nullable Object> T execute(TransactionCallback<T>)` in spring-tx 7.0.9): a lambda that
+  `<T extends @Nullable Object> T execute(TransactionCallback<T>)` in spring-tx 7.0.9 and 7.1.0): a lambda that
   returns a non-null type gives a non-null `T`, and a `!!` or `?: default` after it is dead code that the
-  compiler flags (Kotlin 2.4.10, seen as a warning in a `--rerun-tasks` build). A lambda that returns
+  compiler flags (Kotlin 2.4.10 and 2.5.0, seen as a warning in a `--rerun-tasks` build). A lambda that returns
   `T?` gives `T?`. On Framework 6 `execute` was `@Nullable` for every callback and `!!` was the norm, so
   copy the call shape from a project file compiled against the current version, not from older examples.
 - A `Result`-returning wrapper around `execute` has to survive three paths: an `Exception` from the
@@ -279,7 +288,9 @@ transactionTemplate.executeWithoutResult { orderRepository.deleteById(id) }
 
   Pin it with a mocked `PlatformTransactionManager` whose `rollback` throws, once with
   `TransactionSystemException` and once with a plain runtime exception: the action's `Error` must be the
-  one that propagates, with the rollback failure as its suppressed exception.
+  one that propagates, with the rollback failure as its suppressed exception (passed on 7.1.0, with a
+  hand-written fake manager; without the wrapper the plain-runtime case surfaced only the rollback
+  failure).
 
 ## Coroutines
 
@@ -334,7 +345,8 @@ Transaction behavior is invisible to unit tests that construct the service direc
 - Agent writes `execute { … }!!` or `execute { … } ?: default` on Framework 7 - the result is already
   non-null for a non-null lambda; the compiler warns and readers look for a null path that does not exist.
 - Agent asserts after-commit behaviour of a `@TransactionalEventListener` in a hand-built context
-  without `TransactionalEventListenerFactory` - it ran as a plain listener inside the transaction.
+  without `TransactionalEventListenerFactory` - by default the listener never runs, and with
+  `fallbackExecution = true` it runs as a plain listener inside the transaction, even on rollback.
 - Agent turns every exception from `TransactionTemplate.execute` into a result - when the rollback itself
   fails, the wrapper sees the rollback failure and the action's exception (even an `Error`) is only logged.
 - Agent retries with `includes(Exception::class.java)` and expects an `Error` to stop the retry - the policy

@@ -2,7 +2,9 @@
 
 `@Scheduled` jobs, `@Async` and executor beans, jobs on several instances, and what changes when
 virtual threads are on. Bean and property names below were read from the Boot 4.1.1 and Framework
-7.0.9 sources on 2026-10-01. Shutdown ordering is in
+7.0.9 sources; the `spring.task.*` properties are the same in the Boot 4.2.0 metadata. Statements that
+name 4.2.0 were re-run there; not re-run on 4.2: suspend and reactive `@Scheduled` methods, and
+context propagation. Shutdown ordering is in
 [config-observability](config-observability.md#graceful-shutdown).
 
 Contents: [Which scheduler runs `@Scheduled`](#which-scheduler-runs-scheduled) ·
@@ -20,6 +22,9 @@ on `spring.threads.virtual.enabled`:
 | Platform threads (default) | `ThreadPoolTaskScheduler` | Used (default **1**) | Share the pool | Share the pool; one run of a job at a time |
 | `spring.threads.virtual.enabled=true` | `SimpleAsyncTaskScheduler` on virtual threads | **Ignored** | All run on **one** scheduler thread, one after another | Each run on a new virtual thread; runs of the same job can overlap |
 
+Re-run on Boot 4.2.0: a `fixedRate = 200` job that sleeps 700 ms had at most 1 run in flight on a
+4-thread pool and up to 4 at once on virtual threads.
+
 The table is for ordinary blocking methods. A `suspend` or reactive (`Mono`/`Flux`) `@Scheduled` method
 is subscribed on each trigger, and only `fixedDelay` waits for it to complete (Framework 7
 `ScheduledAnnotationReactiveSupport`), so its `fixedRate`/`cron` runs can overlap on the platform pool
@@ -30,12 +35,14 @@ overlap.
   `spring.task.scheduling.pool.size` when jobs must not delay each other.
 - Virtual threads are daemon threads. An application with no web server whose only work is scheduled
   jobs can exit right after startup once virtual threads are enabled; set `spring.main.keep-alive=true`
-  (default `false`) for such worker processes.
+  (default `false`) for such worker processes (Boot 4.2.0: without it the process exited with code 0
+  right after startup, its submitted tasks cut off; with it, it ran until stopped).
 - **On virtual threads, `fixedDelay` jobs still share one thread.** `SimpleAsyncTaskScheduler` keeps
   fixed-delay semantics by running those jobs on its single scheduler thread (Framework 7 Javadoc), so
   one slow `fixedDelay` job delays every other `fixedDelay` job, and `pool.size` has no effect
-  (observed on Boot 4.1.1: a 500 ms `fixedDelay` job ran 2 times in 6.5 s next to a 3 s job, versus 13
-  times with a 4-thread pool). `spring.task.scheduling.simple.concurrency-limit` does not change this.
+  (observed on Boot 4.1.1 and 4.2.0: a 500 ms `fixedDelay` job ran 2–3 times in 6.5 s next to a 3 s
+  job, versus 13–14 times with a 4-thread pool). `spring.task.scheduling.simple.concurrency-limit` does
+  not change this (4.2.0: 2 runs with a limit of 4).
 - When jobs must stay independent under virtual threads, either define the scheduler yourself (Boot's
   backs off), or move the jobs to `fixedRate`/`cron`. The second option has two costs: two runs of the
   same job may overlap, and on shutdown a running `fixedRate`/`cron` job is not waited for (its
@@ -52,13 +59,14 @@ fun taskScheduler(builder: ThreadPoolTaskSchedulerBuilder): ThreadPoolTaskSchedu
   back off: `@Async` methods then run on the scheduler's platform pool instead of virtual threads.
   Set `spring.task.execution.mode=force` to keep Boot's executor ([below](#async-and-executor-beans)).
   (The condition reads the declared return type: the same bean declared as `TaskScheduler` does not
-  trigger it.)
+  trigger it. All three cases re-run on Boot 4.2.0.)
 
 - `fixedDelay` starts the next run a fixed time after the previous one **ended**; `fixedRate` starts runs
   on a fixed period regardless of duration. Choose per job.
 - **A failing run does not stop the job.** For repeating jobs the exception is logged and the next run
   happens on schedule. Nothing else notices; count failures (with a Micrometer registry, the
-  `tasks.scheduled.execution` timer carries `outcome` and `exception` tags) and alert on them.
+  `tasks.scheduled.execution` timer carries `outcome` and `exception` tags; Boot 4.2.0 with Actuator:
+  `outcome=ERROR`, `exception=IllegalStateException`) and alert on them.
 - Turn a job off per environment with a property-driven cron and the disabled value `-`:
   `@Scheduled(cron = "\${app.jobs.cleanup.cron:-}")`.
 - Keep the `@Scheduled` method a thin trigger that calls a service bean. The service owns the
@@ -94,24 +102,25 @@ replicas, each job runs twice per period. Pick one model per job:
   `applicationTaskExecutor` (a `ThreadPoolTaskExecutor`, or a `SimpleAsyncTaskExecutor` on virtual
   threads when they are enabled). An `AsyncConfigurer` bean whose `getAsyncExecutor()` returns an
   executor takes precedence over all of the following. While Boot's executor configuration is active
-  (no `Executor` bean of your own, or `mode=force`), Boot 4.1 wraps every `AsyncConfigurer` bean, and
-  a `@Configuration` class that implements `AsyncConfigurer` and also declares `@Bean` methods fails at
-  startup ("Illegal factory instance for factory method"). Keep the `AsyncConfigurer` in a class
-  without `@Bean` methods.
+  (no `Executor` bean of your own, or `mode=force`), Boot 4.1 and 4.2 wrap every `AsyncConfigurer` bean,
+  and a `@Configuration` class that implements `AsyncConfigurer` and also declares `@Bean` methods fails
+  at startup ("Illegal factory instance for factory method", root cause "object is not an instance of
+  declaring class"; 4.2.0). Keep the `AsyncConfigurer` in a class without `@Bean` methods; that one
+  started and ran `@Async` on its executor.
 - **Defining any `Executor` bean makes Boot's executor back off**, including a `ThreadPoolTaskScheduler`
   or an `ExecutorService` from `Executors.new...()`. Then the virtual-thread setting no longer applies
   to `@Async`, `spring.task.execution.*` applies only to executors you build from Boot's builder
   (which always creates platform threads), and Spring picks the executor itself: the unique
   (or `@Primary`) `TaskExecutor` bean, else the bean named `taskExecutor`, else a new
   `SimpleAsyncTaskExecutor`: one new **platform** thread per call, no limit, even with virtual threads
-  enabled (observed: 100 tasks on 100 threads). `spring.task.execution.mode=force` keeps
+  enabled (observed on Boot 4.1.1 and 4.2.0: 100 tasks on 100 platform threads). `spring.task.execution.mode=force` keeps
   `applicationTaskExecutor` and routes unqualified `@Async` to it, not to your executor (unless an
   `AsyncConfigurer` returns one).
 - **With `@EnableScheduling`, the scheduler is a second `TaskExecutor`.** Boot's `taskScheduler` counts as
   a candidate, so one executor of your own plus scheduling is already ambiguous, and unqualified
   `@Async` falls back to the unbounded `SimpleAsyncTaskExecutor` (Spring logs this only at INFO).
   Without scheduling, a plain `ExecutorService` bean alone (not a `TaskExecutor`) falls back the same
-  way.
+  way (both re-run on 4.2.0 with virtual threads enabled: one platform thread per task).
 - Name the executor on each `@Async` (`@Async("mailExecutor")`), or mark one `@Primary`.
 - Build your own executors from Boot's builder so that the task decorator (context propagation) and
   shutdown settings apply. The builder starts from `spring.task.execution.pool.*`; set what differs:
@@ -128,17 +137,22 @@ fun mailExecutor(builder: ThreadPoolTaskExecutorBuilder): ThreadPoolTaskExecutor
   rejection policy: the default throws `TaskRejectedException` to the submitter; `CallerRunsPolicy`
   runs the task on the submitting thread (backpressure, but a request or consumer thread now does the
   work).
-- **Tasks waiting in an executor live only in memory.** A crash loses them. At shutdown (observed on
-  Boot 4.1.1):
-  - Platform threads, defaults: Boot's executor stops taking tasks and waits for running **and queued**
-    tasks in its lifecycle phase for up to `spring.lifecycle.timeout-per-shutdown-phase` (30 s). What
-    is still running is interrupted, and the rest of the queue dropped, only later at destroy time,
-    after the remaining phases (`ExecutorConfigurationSupport.destroy` → `shutdown` → `shutdownNow`,
-    spring-context 7.0.9), the same as for a running `@Scheduled` job
+- **Tasks waiting in an executor live only in memory.** A crash loses them, and so does a normal
+  shutdown. Measured with SIGTERM on Boot 4.1.1 and 4.2.0 (one pool thread, three queued 4 s tasks):
+  - Platform threads, defaults: Boot's executor stops taking tasks and waits in its lifecycle phase
+    only for the tasks that are **running**, for up to `spring.lifecycle.timeout-per-shutdown-phase`
+    (30 s); it does not drain the queue. When the running task ended, the next queued task started and
+    was interrupted at once, and the third never ran (shutdown took 3 s, not the 11 s the remaining
+    work needed). A task still running when the phase times out is interrupted. Both happen at destroy
+    time, after the remaining phases (`ExecutorConfigurationSupport.destroy` → `shutdown` →
+    `shutdownNow`, spring-context 7.0.9), the same as for a running `@Scheduled` job
     ([config-observability](config-observability.md#graceful-shutdown)).
   - Platform threads, `spring.task.execution.shutdown.await-termination=true`: this replaces that wait.
     Without `await-termination-period` shutdown does not wait at all; with one, it waits that long and
-    leaves the remaining tasks to die with the JVM.
+    leaves the remaining tasks to die with the JVM (no interrupt, no `finally`). During that wait the
+    executor keeps taking tasks from its queue (`waitForTasksToCompleteOnShutdown`: three queued
+    0.5 s tasks all completed within a 10 s wait, while with it off none ran — Framework 7.1.0 called
+    directly, not through a Boot SIGTERM).
   - Virtual threads: no wait by default; running tasks die with the JVM, without an interrupt. With
     `await-termination=true` and a period, it waits up to the period, then interrupts what is left.
 
@@ -183,7 +197,7 @@ fun mailExecutor(builder: ThreadPoolTaskExecutorBuilder): ThreadPoolTaskExecutor
 - Agent sets `spring.task.execution.shutdown.await-termination=true` (or the `scheduling` one) without a period - platform-thread shutdown stops waiting for running and queued work.
 - Agent defines a bean declared as `ThreadPoolTaskScheduler` - Boot's `@Async` executor backs off and `@Async` runs on the scheduler pool (declare it as `TaskScheduler`, or set `mode=force`).
 - Agent sets `maxPoolSize` and leaves the queue unbounded - the pool never grows past `corePoolSize`.
-- Agent relies on an executor queue for work that must happen - a crash drops it, and shutdown can (after the phase timeout, or at once on virtual threads).
+- Agent relies on an executor queue for work that must happen - a crash drops it, and so does a normal shutdown: with defaults Boot's executor waits only for running tasks (up to the phase timeout), not the queue, and on virtual threads it does not wait at all; `await-termination=true` with a period drains the queue only as far as the period allows.
 
 ## Official sources
 
