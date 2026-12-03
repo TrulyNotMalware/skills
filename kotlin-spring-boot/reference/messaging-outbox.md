@@ -18,6 +18,13 @@ testImplementation("org.springframework.boot:spring-boot-starter-kafka-test") //
 
 - Auto-configuration moved to `org.springframework.boot.kafka.autoconfigure` (for example
   `KafkaProperties`). Boot 3 import paths do not compile.
+- **(Boot 4.2) Build client property maps with `KafkaConfigBuilder`.** `KafkaProperties.buildConsumerProperties()`,
+  `buildProducerProperties()`, `buildAdminProperties()` and `buildStreamsProperties()` are deprecated for
+  removal; each now delegates to `KafkaConfigBuilder.of(kafkaProperties).consumer().build()` (or
+  `.producer()`, `.admin()`, `.streams()`), so the replacement returns the same map. Boot's own factories
+  add `.withConnectionDetails(connectionDetails)` before `build()`; a factory you declare from the bare map,
+  with either the old or the new call, does not see `KafkaConnectionDetails` (from source; not run),
+  which is where a service connection such as a Testcontainers broker supplies its address.
 - JSON (de)serializers: use `JacksonJsonSerializer` / `JacksonJsonDeserializer` (Jackson 3). The old
   `JsonSerializer` / `JsonDeserializer` are deprecated in Spring Kafka 4.
 - Spring Kafka's `spring.json.*` consumer properties (`spring.json.value.default.type`,
@@ -290,6 +297,7 @@ Custom relay rules:
 - Agent changes `AckMode`/auto-commit without re-checking redelivery paths - duplicates appear.
 - Agent retries every exception - classify parse/contract errors as not retryable.
 - Agent configures `JacksonJsonDeserializer` without `ErrorHandlingDeserializer` - a poison record loops forever.
+- Agent keeps `kafkaProperties.buildConsumerProperties()` on Boot 4.2 - deprecated for removal; use `KafkaConfigBuilder.of(kafkaProperties).consumer().build()`.
 - Agent uses deprecated `JsonSerializer`/`JsonDeserializer` in Spring Kafka 4 - use the `JacksonJson*` classes.
 - Agent resends an `IN_PROGRESS` outbox row on redelivery - decide with ownership and claim time.
 - Agent compares a DB timestamp with a JVM-clock cutoff - use one clock on both sides.
