@@ -1,8 +1,10 @@
 # HTTP client
 
-Applies to the Go 1.27.3 toolchain with a go.mod `go` line of 1.26.0 or later, `net/http` as the
+Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, `net/http` as the
 client and golangci-lint v2.15 for linter findings, unless a rule carries a version tag. Measured
-on go1.27.3 and go1.26.10 over HTTP/1.1 unless a row says otherwise. Every mistake here works
+over HTTP/1.1 unless a row says otherwise: response bodies, timeout errors and linters on go1.27.4
+and go1.26.11; building the client, connection reuse, redirects and re-sending on go1.27.3 and
+go1.26.10 (not re-run). Every mistake here works
 against a healthy upstream on localhost: the hang needs a silent server, the leak needs hours of
 traffic, the lost body needs a redirect or a second attempt.
 
@@ -73,7 +75,8 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
   bytes read. A timeout sized for an API call therefore cuts off a download or a stream. For those,
   leave `Client.Timeout` at zero, set `Transport.ResponseHeaderTimeout` for the wait for headers,
   and give each call a context the caller cancels. Reported by: none — test or review.
-- **Timeout errors come in different shapes.** Measured on go1.21.13 through go1.27.1:
+- **Timeout errors come in different shapes.** Measured on go1.21.13 through go1.27.1, go1.26.11 and
+  go1.27.4:
 
   | Case | Error value | `errors.Is(err, context.DeadlineExceeded)` | `net.Error` `Timeout()` |
   |---|---|---|---|
@@ -132,23 +135,28 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
   is reused once the drain ends; 1.26 never reuses it.** The drain reads at most 256 KiB for at most
   50 ms: a Content-Length body only when its whole length is ≤ 256 KiB, however much was already
   read (300 KiB with 100 KiB read: new connection); a chunked body when ≤ 256 KiB remain (same
-  case: reused when the next GET came 50 ms or more later, in 0–26 % of runs when it followed at
-  once). Not GODEBUG-gated: a `go 1.26` module built by 1.27.3 drains. `Close` returned in under
-  1 ms. Server connections for two sequential GETs; the at-once column is a race with the drain,
-  given as the range over batches of 20 to 120 runs, and it moved with machine load:
+  case: reused when the next GET came 50 ms or more later; at once, one connection in 0–26 % of
+  runs, 0 of 120 on go1.27.4). Not GODEBUG-gated: a `go 1.26` module built by 1.27.4 drains.
+  `Close` returned in under 1 ms. Server connections for two sequential GETs; the at-once column
+  is a race with the drain, given as the range over batches of 20 to 120 runs, and it moved with
+  machine load and toolchain:
 
-  | Body, closed without reading | go1.26.10 | go1.27.3, next GET 50 or 300 ms later | go1.27.3, next GET at once (a race) |
+  | Body, closed without reading | go1.26.11 | go1.27.4, next GET 50 or 300 ms later | go1.27.4, next GET at once (a race) |
   |---|---|---|---|
   | 1 KiB, Content-Length or chunked | new connection | reused | reused in 92–100 % of runs |
-  | 200 or 256 KiB, Content-Length or chunked | new connection | reused | new connection in most runs (reused in 3–50 % over three batches of 30–40 on go1.27.3; 0–36 % on go1.27.1) |
+  | 200 or 256 KiB, Content-Length or chunked | new connection | reused | two connections in most runs (one in 0–8 % per batch of 40 on go1.27.4, 3–50 % on go1.27.3, 0–36 % on go1.27.1) |
   | 256 KiB + 1 (length); 300 KiB (length or chunked) | new connection | new connection | new connection |
-  | 2 KiB with a 20 ms pause mid-body | new connection | reused | new connection (0 of 30 runs on 1.27.3, 0 of 300 on 1.27.1) |
+  | 2 KiB with a 20 ms pause mid-body | new connection | reused | new connection (0 of 120 runs) |
   | 2 KiB with a 100 ms pause mid-body | new connection | new connection | new connection |
-  | read to EOF, never closed (1 KiB, 300 KiB) | reused | reused | reused (row not re-run; go1.27.1/go1.26.8) |
+  | read to EOF, never closed (1 KiB, 300 KiB) | reused | reused | reused |
 
-  Twenty back-to-back GETs that closed unread bodies dialed 1–2 connections for 1 KiB, 1–3 for
-  16 KiB, 2–4 for 64 KiB and 2–6 for 200 KiB on go1.27.1 (45 or more runs each), and always 20
-  on go1.26.8 (not re-run on 1.27.3 or 1.26.10).
+  "Two connections" at once does not mean the GET waited for a dial: the Transport starts a dial,
+  and when the drain finishes first the GET takes the drained connection and the new one goes idle.
+  `httptrace` `GotConnInfo.Reused` was true for that GET in 55–100 % of runs (200 or 256 KiB with
+  a length) and 18–80 % (chunked) on go1.27.4, so counting `Reused` and counting dials give
+  different rates. Twenty back-to-back GETs that closed unread bodies dialed 1–2 connections for
+  1 KiB, 2–3 for 16 and 64 KiB and 2–4 for 200 KiB on go1.27.4 (50 runs each; up to 3, 4 and 6 on
+  go1.27.1), and always 20 on go1.26.11.
 
   ```go
   // DrainClose reads at most 64 KiB of what is left, then closes the body. A body read to
@@ -163,9 +171,9 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
 
   With `DrainClose` the next GET, even one sent at once, reused the connection for 1 KiB and
   60 KiB bodies (length or chunked) in every run on both toolchains (20 to 170 runs per case); a
-  300 KiB body still cost a new connection, except a chunked one on 1.27: reused in under 1 % to 45 % of
-  runs (batches of 20 to 120) when the next GET followed at once, and always when it came 50 ms or
-  more later (the transport drained the remaining 236 KiB). Use `defer DrainClose(resp)` after the
+  300 KiB body still cost a new connection, except a chunked one on 1.27: one connection in 0–45 %
+  of runs (batches of 20 to 120; 2 of 120 on go1.27.4) when the next GET followed at once, and
+  always when it came 50 ms or more later (the transport drained the remaining 236 KiB). Use `defer DrainClose(resp)` after the
   error check when calls to one host follow closely or the binary may be built before 1.27. HTTP/2
   was not run.
 

@@ -1,8 +1,10 @@
 # database/sql and SQLite
 
-Applies to the Go 1.27.3 toolchain with a go.mod `go` line of 1.26.0 or later, `database/sql`,
-modernc.org/sqlite v1.61.0 (driver `sqlite`, SQLite 3.54.1) and goose v3.29.0 unless a rule carries
-a version tag; modernc v1.61.0 itself requires `go 1.26.0`. **database/sql** rules hold for any
+Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, `database/sql`,
+modernc.org/sqlite v1.64.0 (driver `sqlite`, SQLite 3.54.1) and goose v3.30.2 unless a rule carries
+a version tag; modernc v1.64.0 itself requires `go 1.26.0`. The SQLite and database/sql rules were
+run on go1.27.4 and go1.26.11 (same results; v1.64.0 scans through `driver.RowsColumnScanner` on Go
+1.27 only); the prepared-statement counts and the linter table were not re-run on v1.64.0. **database/sql** rules hold for any
 driver, **SQLite/modernc** rules for this driver only (PostgreSQL: [postgres-pgx](postgres-pgx.md)).
 The pool opens, recycles and replaces connections on its own and SQLite compares whatever text the
 driver wrote, so settings vanish, a second connection sees another database and time comparisons go
@@ -73,7 +75,7 @@ gone after 1.5 s idle; an [interrupted query](#error-codes-statements-cancellati
 - **Put PRAGMAs in the DSN.** modernc's `newConn` ends with `applyQueryParams(c, query,
   defensiveMode)`, which runs `"pragma " + v` for each `_pragma` value on every connection the pool
   opens: three connections held at once each read `foreign_keys=1 busy_timeout=5000 synchronous=1`.
-  Shorthand keys (`_foreign_keys=1&_busy_timeout=5000`) did the same `(modernc v1.61.0)`.
+  Shorthand keys (`_foreign_keys=1&_busy_timeout=5000`) did the same `(modernc v1.64.0)`.
 - `journal_mode=WAL` persists in the file (a later DSN without keys read `wal`, `foreign_keys=0`).
   A `_pragma` value is SQL text (`foreign_keys(1);ATTACH …` ran the ATTACH): keep the DSN constant.
 - **SQLite URI keys need the `file:` prefix**: `<path>?mode=ro` opened read-write and wrote;
@@ -101,7 +103,8 @@ database. After `CREATE TABLE t` and 2 rows through `db.Exec`, `SELECT count(*) 
   behind an uncommitted INSERT, another connection waited the full 3 s for the commit despite
   `busy_timeout(1000)`; with a 500 ms ctx deadline it returned `context deadline exceeded` after
   500 ms (3 s on v1.60.1). A call with no deadline waits for the commit, and from the goroutine
-  holding the Tx it never returns (a 500 ms ctx ended it on v1.61.0; no-deadline case not re-run).
+  holding the Tx it never returns (v1.61.0 and v1.64.0: a 500 ms ctx ended it; with no deadline
+  it was still blocked after 5 s while the Tx stayed open).
 - **In tests use a file in `t.TempDir()`** with the production DSN:
   `OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "test.db"))` ([testing](testing.md)).
 
@@ -112,17 +115,17 @@ Reported by: none — test or review.
 **SQLite/modernc.** One writer at a time; each pooled connection is a separate lock holder. 16
 goroutines × 50 operations on one `*sql.DB`, successes of 800 over 7 runs (counts vary from run to
 run and other runs fell slightly outside these ranges; zero versus non-zero failures never changed,
-including in four runs each on v1.60.1 and v1.61.0; one machine, darwin/arm64); the tx is `BEGIN;
+including in four runs each on v1.60.1, v1.61.0 and v1.64.0; darwin/arm64); the tx is `BEGIN;
 SELECT count(*); INSERT; COMMIT`; failures were `database is locked (5) (SQLITE_BUSY)` and, in WAL,
 `database is locked (517)`:
 
 | configuration | rollback journal: autocommit INSERT / read-then-write tx | WAL: same |
 |---|---|---|
-| default pool, no busy_timeout | 6–49 / 0–30 | 28–69 / 36–64 |
-| `db.Exec("PRAGMA busy_timeout=5000")` | 8–82 / 3–65 | 35–130 / 36–67 |
+| default pool, no busy_timeout | 6–49 / 0–30 | 28–69 / 36–65 |
+| `db.Exec("PRAGMA busy_timeout=5000")` | 8–82 / 2–65 | 35–130 / 36–67 |
 | DSN `_pragma=busy_timeout(5000)` | **800** / **259–569** | **800** / **20–416** |
 | DSN busy_timeout + `_txlock=immediate` | 800 / 800 (tx: 603–1190 ms) | 800 / 800 (tx: 202–962 ms) |
-| `SetMaxOpenConns(1)`, no busy_timeout | 800 / 800 (tx: 210–451 ms) | 800 / 800 (tx: 42–167 ms) |
+| `SetMaxOpenConns(1)`, no busy_timeout | 800 / 800 (tx: 156–451 ms) | 800 / 800 (tx: 27–167 ms) |
 
 - **busy_timeout does not help a deferred transaction that reads, then writes.** Tx A reads,
   connection B commits an insert, A's `INSERT` fails **at once** (busy_timeout 3000): code 5 in
@@ -134,11 +137,12 @@ SELECT count(*); INSERT; COMMIT`; failures were `database is locked (5) (SQLITE_
 - **modernc does not enforce `TxOptions`**: an `INSERT` in a `ReadOnly: true` tx committed;
   `LevelSerializable` and `LevelReadCommitted` were accepted without error.
 - **A ctx deadline cuts a busy wait short only from modernc v1.61**: with busy_timeout 3000 and a
-  300 ms ctx, a blocked `INSERT` and a blocked `BeginTx` (with or without `_txlock=immediate`)
-  returned `context deadline exceeded` after 300 ms on v1.61.0 (`errors.Is` holds; a plain cancel
-  gave `context canceled`; the connection kept its PRAGMAs). On v1.60.1 the `INSERT` returned the
-  same error only after 3.06 s, and the `immediate` `BeginTx` returned `database is locked (5)`
-  after 3.07 s. Below v1.61 keep busy_timeout below the request deadline. `SetMaxOpenConns(1)`
+  300 ms ctx, a blocked `INSERT` and a blocked transaction returned `context deadline exceeded`
+  after 300 ms (with `_txlock=immediate` the wait is in `BeginTx`; with the default deferred
+  `BEGIN`, `BeginTx` returns at once and the first write in the transaction waits) on v1.61.0 and v1.64.0, rollback journal or
+  WAL (`errors.Is` holds; a plain cancel gave `context canceled`; the connection kept its PRAGMAs).
+  On v1.60.1 the `INSERT` returned the same error, and a plain cancel `context canceled`, only after
+  3.02–3.06 s, and the `immediate` `BeginTx` returned `database is locked (5)` after 3.02–3.07 s. Below v1.61 keep busy_timeout below the request deadline. `SetMaxOpenConns(1)`
   was fastest in every run, but it turns the next section into hangs.
 
 Reported by: none — test or review.
@@ -199,11 +203,12 @@ func ListUsers(ctx context.Context, q Querier, since time.Time, limit int) ([]Us
 ```
 
 - **A canceled ctx ends the loop without an error from `Next`** (database/sql, as the next two):
-  canceled at row 1 000 of 200 000, the loop stopped after about 1 090 rows and `rows.Err()`
+  canceled at row 1 000 of 200 000, the loop stopped after 1 090–1 152 rows and `rows.Err()`
   returned `context canceled` (or `Scan` did, when the cancel fell between `Next` and `Scan`).
-  Without the check this `ListUsers` loop returned a partial list (1–42 of 20 000 users) and no error
-  in 6 and 8 of 25 runs (two batches; the others failed at `Scan`); with it, every run returned an
-  error. Reported by:
+  Without the check this `ListUsers` loop returned a partial list (3 to 11 606 of 20 000 users) and
+  no error in 5 to 22 of 25 runs per batch, with the cancel 3 or 6 ms after the call (the others
+  failed with `context canceled`; a cancel within 1 ms always failed); with it, every run returned
+  an error. Reported by:
   `golangci:rowserrcheck (opt-in)`, `gopls:sqlrowserr` (table below).
 - **`rows.Close` matters on early exit**: `Next` returning false closes the rows, but a `return`
   inside the loop without `Close` leaked a connection per call (third call on 2 connections blocked).
@@ -284,7 +289,8 @@ store NULL, `""` an empty string. Reported by: none — test or review.
 **SQLite/modernc.** SQLite has no time type. modernc binds a `time.Time` as text, **by default
 `t.String()`**: `2026-10-12 09:30:15.123456789 +0900 KST`, and from `time.Now()` with the monotonic
 `m=+0.025766959` appended (`_time_format=string_no_monotonic` `(modernc ≥1.61)`, opt-in, drops that
-suffix and changes nothing else; the default is unchanged). Go parses it back exactly, so round-trip
+suffix and changes nothing else, so a scanned `time.Now()` value matches its row in `WHERE col = ?`
+again (the default matched 0 rows); the default is unchanged). Go parses it back exactly, so round-trip
 tests pass, while SQL comparisons, `ORDER BY` and date functions see only text. Input
 09:30:15.123456789 KST (00:30:15Z), machine zone Asia/Seoul:
 
@@ -378,7 +384,7 @@ Reported by: none — test or review.
 
 ## Migrations with goose
 
-`(goose v3.29)` `goose.NewProvider(goose.DialectSQLite3, db, fsys)` over an `embed.FS`, then
+`(goose v3.30)` `goose.NewProvider(goose.DialectSQLite3, db, fsys)` over an `embed.FS`, then
 `p.Up(ctx)`, takes one connection from `db` and runs each migration in its own transaction on it; a
 failing migration rolled back alone. Schema `child.parent_id REFERENCES parent ON DELETE CASCADE`,
 DSN with `foreign_keys(1)` unless marked:
@@ -412,7 +418,7 @@ PRAGMA foreign_keys = ON;
   `foreign_keys=1` on every connection and wrote normally.
 - **A Go migration without a transaction (`GoFunc{RunDB: …}`) on a `MaxOpenConns(1)` pool
   deadlocks**: goose holds the only connection and runs the function on `db`; `Up` returned only at
-  the 3 s ctx deadline (`context deadline exceeded`), and in 10 ms with 2 connections. goose refuses
+  the 3 s ctx deadline (`context deadline exceeded`), and in 2 ms with 2 connections. goose refuses
   this shape only when a session locker is configured (source), and SQLite has none.
 
 Reported by: none — test or review.
@@ -437,6 +443,6 @@ Reported by: none — test or review.
 ## Official sources
 
 - Package [database/sql](https://pkg.go.dev/database/sql); Go docs on [managing connections](https://go.dev/doc/database/manage-connections), [transactions](https://go.dev/doc/database/execute-transactions), [cancelling operations](https://go.dev/doc/database/cancel-operations) and [SQL injection](https://go.dev/doc/database/sql-injection)
-- [modernc.org/sqlite v1.61.0](https://pkg.go.dev/modernc.org/sqlite@v1.61.0) (DSN keys under `Driver.Open`)
+- [modernc.org/sqlite v1.64.0](https://pkg.go.dev/modernc.org/sqlite@v1.64.0) (DSN keys under `Driver.Open`) and its [changelog](https://gitlab.com/cznic/sqlite/-/blob/master/CHANGELOG.md)
 - SQLite: [PRAGMA foreign_keys](https://sqlite.org/pragma.html#pragma_foreign_keys), [transactions](https://sqlite.org/lang_transaction.html), [WAL](https://sqlite.org/wal.html), [in-memory databases](https://sqlite.org/inmemorydb.html), [shared cache](https://sqlite.org/sharedcache.html), [isolation](https://sqlite.org/isolation.html), [date and time functions](https://sqlite.org/lang_datefunc.html), [result codes](https://sqlite.org/rescode.html), [limits](https://sqlite.org/limits.html), [table rebuild procedure](https://sqlite.org/lang_altertable.html#otheralter)
-- [goose v3.29.0](https://pkg.go.dev/github.com/pressly/goose/v3@v3.29.0) and [gosec rules](https://github.com/securego/gosec)
+- [goose v3.30.2](https://pkg.go.dev/github.com/pressly/goose/v3@v3.30.2) and [gosec rules](https://github.com/securego/gosec)

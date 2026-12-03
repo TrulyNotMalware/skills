@@ -1,7 +1,9 @@
 # Lifecycle and deployment
 
 Applies to the Go 1.27.3 toolchain with a go.mod `go` line of 1.26.0 or later and `golang.org/x/sync`
-v0.24.0 unless a rule carries a version tag. Server results were measured over HTTP/1.1 (plain TCP,
+v0.24.0 (errgroup unchanged in v0.25.0) unless a rule carries a version tag. The timeout, shutdown,
+panic and disconnect tables were not re-run on go1.27.4 or go1.26.11; the signal cause,
+`SSL_CERT_FILE`, `GOMEMLIMIT` and x/sync `go` line rules were. Server results were measured over HTTP/1.1 (plain TCP,
 loopback, darwin/arm64) with a real listener and a raw TCP or `net/http` client; HTTP/2 was not run,
 so do not carry the tables over to it. Lifecycle code runs only at start-up, during deploys and under
 slow or vanishing clients, so a server that drops responses on every rollout passes functional tests.
@@ -280,8 +282,8 @@ sends the request, waits 0.5 s and goes away (HTTP/1.1, darwin):
   quota (v2 `cpu.max`, v1 `cpu.cfs_quota_us`/`cpu.cfs_period_us`), i.e. the *limit*, not the request,
   rounded up, at least 2 unless fewer CPUs, updated up to once per second. A main module at go ≤1.24
   keeps the host count (`containermaxprocs=0`); setting `GOMAXPROCS` stops the updates. Reported by: (docs).
-- **GOMEMLIMIT has no default**: `debug.SetMemoryLimit(-1)` returned `math.MaxInt64`, and the go1.27.1
-  runtime does not read a cgroup memory limit. Set `GOMEMLIMIT` below the container limit yourself.
+- **GOMEMLIMIT has no default**: `debug.SetMemoryLimit(-1)` returned `math.MaxInt64` (go1.27.4,
+  go1.26.11), and the go1.27.1 runtime does not read a cgroup memory limit (source). Set `GOMEMLIMIT` below the container limit yourself.
   Reported by: none — test or review.
 - **A scratch image has no time zone database or CA certificates (docs).** `time.LoadLocation` tries
   `ZONEINFO`, system directories, embedded `time/tzdata`, then `$GOROOT/lib/time/zoneinfo.zip`
@@ -292,8 +294,9 @@ sends the request, waits 0.5 s and goes away (HTTP/1.1, darwin):
   roots (forced on darwin by `GODEBUG=x509usefallbackroots=1`: 120 roots, a public host verified,
   +167 KB). darwin found its zone database even with `ZONEINFO` empty. Reported by: none — test or review.
 - **On darwin (and Windows, docs) `SSL_CERT_FILE` counts only with main go ≥1.27** (GODEBUG
-  `x509sslcertoverrideplatform`): go1.27.3 ignored it for a go 1.26 module unless the GODEBUG was 1,
-  and used it for a go 1.27 one; go1.26.10 ignored it for a go 1.26 module at both settings.
+  `x509sslcertoverrideplatform`): go1.27.4 ignored it for a go 1.26 module unless the GODEBUG was 1,
+  and used it for a go 1.27 one unless it was 0; go1.26.11 ignored it for a go 1.26 module at both
+  settings.
   Reported by: (docs) + run.
 - **Build info depends on how the binary was built** (`debug.ReadBuildInfo`). `go build` in a
   repository sets `vcs.revision`, `vcs.modified` and `Main.Version`: the tag, a pseudo-version, or
@@ -305,8 +308,9 @@ sends the request, waits 0.5 s and goes away (HTTP/1.1, darwin):
 - **`CGO_ENABLED` defaults by build host**: 1 natively with a C compiler (darwin), 0 when cross-compiling
   (the linux/amd64 binary was static); set it explicitly. With 0, Linux DNS uses the pure Go resolver
   and `os/user` parses `/etc/passwd`, so NSS or LDAP users are invisible (docs).
-- **`golang.org/x/sync` v0.24.0 declares `go 1.26.0`**: a `go 1.26` module requiring it fails
-  `go build` (`go: updates to go.mod needed`); `go mod tidy` writes `go 1.26.0`, the same language version.
+- **`golang.org/x/sync` v0.24.0 and v0.25.0 declare `go 1.26.0`**: a `go 1.26` module requiring
+  one fails `go build` (`go: updates to go.mod needed`; v0.25.0 on go1.26.11 and go1.27.4);
+  `go mod tidy` writes `go 1.26.0`, the same language version.
 
 ## Gotchas
 

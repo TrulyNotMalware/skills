@@ -1,7 +1,7 @@
 # Outbound HTTP with httpx
 
-Applies to httpx 0.28 (the project baseline; `httpx2` 2.16 and 2.13 behave the same in what is
-listed here unless noted). An `httpx.AsyncClient` is a connection pool with a lifecycle; most mistakes come from
+Applies to httpx 0.29 (the project baseline; re-run on httpx 0.29.0 and `httpx2` 2.17.0, which
+behave the same in what is listed here unless noted). An `httpx.AsyncClient` is a connection pool with a lifecycle; most mistakes come from
 treating it like a function.
 
 Contents: [One client per process, created in lifespan](#one-client-per-process-created-in-lifespan) ·
@@ -38,9 +38,9 @@ HttpClient = Annotated[httpx.AsyncClient, Depends(get_http)]
 ```
 
 - A client per request (`async with httpx.AsyncClient() as c:` inside a handler) discards the
-  connection pool every time: 50 sequential requests took 0.16 s with a client per call and
-  0.02 s with a shared client on localhost; against a TLS host the difference is a handshake per
-  request.
+  connection pool every time: 50 sequential requests took 0.16-0.20 s with a client per call and
+  0.02 s with a shared client on localhost (httpx 0.29; `httpx2` 2.17: 0.05-0.08 s and
+  0.01-0.03 s); against a TLS host the difference is a handshake per request.
 - The shared client also shares its **cookie jar**: a `Set-Cookie` from a call made for one user
   is sent on the next call made for another user. Per-request `cookies=` does not help (it is
   merged with the jar, and it is deprecated in 0.28). Give the client a jar that stores nothing
@@ -91,15 +91,15 @@ async def whoami(session_cookie: str) -> httpx.Response:
   chunk every 0.5 s delivers a 2.5 s response under `timeout=1.0` without error, and a server that
   drips forever is never cut off. Bound the whole call with `async with asyncio.timeout(...)` when
   total latency matters.
-- **An outer deadline must not cancel requests that are queued for a pool slot** (httpx 0.28.1,
-  httpcore 1.0.9, HTTP/1.1; `httpx2` 2.13 and 2.16 lost no slot in the same test, three runs per
+- **An outer deadline must not cancel requests that are queued for a pool slot** (httpx 0.28.1 and
+  0.29.0, httpcore 1.0.9, HTTP/1.1; `httpx2` 2.17 lost no slot in the same test, three runs per
   loop). When `asyncio.timeout` or `asyncio.wait_for` cancels requests while
   others wait in the pool queue, the pool can hand the freed slots to waiting requests that are
   being cancelled too. Those connection objects never start (the pool reports them as
   `CONNECTING`; no socket is involved) and are never removed. With `max_connections=10` and a
-  stalled upstream, 30 concurrent calls cut off after 1 s lost all 10 slots, on the stdlib loop
-  and on uvloop; from then on every request fails with `PoolTimeout` although the upstream has
-  recovered, until the client is recreated. Smaller bursts lose fewer slots or none, and the
+  stalled upstream, 30 concurrent calls cut off after 1 s lost 7 to 10 of the 10 slots on the
+  stdlib loop and 0 to 10 on uvloop (three runs each); once all are lost every request fails with
+  `PoolTimeout` although the upstream has recovered, until the client is recreated. Smaller bursts lose fewer slots or none, and the
   losses add up. A shorter httpx timeout does not prevent it: it is per read, so against a
   dripping upstream the outer deadline still does the cancelling. Keep the queue outside the pool
   instead: every call on that client takes a shared semaphore no larger than `max_connections`,
@@ -128,7 +128,7 @@ async def fetch(client: httpx.AsyncClient, slots: asyncio.Semaphore, url: str) -
 - **Status codes never raise.** A `500` comes back as a normal `Response`; call
   `response.raise_for_status()` or check `response.is_success`. Code that stores `response.json()`
   from a `gather` without checking stores error bodies as data.
-- Exception hierarchy (httpx 0.28): `HTTPError` splits into `HTTPStatusError` (raised only by
+- Exception hierarchy (httpx 0.28 and 0.29): `HTTPError` splits into `HTTPStatusError` (raised only by
   `raise_for_status()`) and `RequestError`. Under `RequestError`: `TransportError` with
   `TimeoutException` (`ConnectTimeout`, `ReadTimeout`, `WriteTimeout`, `PoolTimeout`),
   `NetworkError` (`ConnectError`, `ReadError`, ...), `ProtocolError`, `ProxyError`; and, next to
@@ -239,7 +239,8 @@ def proxy_download(http: httpx.AsyncClient) -> StreamingResponse:
 - `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (upper or lower case) are read from the environment when
   the client is **constructed** (`trust_env=True`), and requests to `localhost` and `127.0.0.1`
   go through the proxy too. `NO_PROXY=localhost` does not exempt `127.0.0.1` and vice versa, and
-  CIDR notation is not understood; `NO_PROXY=*` or `trust_env=False` exempts everything. A proxy
+  httpx 0.28 and 0.29 do not understand CIDR notation (`httpx2` 2.16 and 2.17 honour
+  `NO_PROXY=127.0.0.0/8`); `NO_PROXY=*` or `trust_env=False` exempts everything. A proxy
   variable set for the container silently routes internal calls through the proxy, and a dead
   proxy looks like a dead upstream.
 

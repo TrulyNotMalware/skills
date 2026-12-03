@@ -1,8 +1,7 @@
 # Daemons: following files and shipping lines
 
-Applies to the Go 1.27.1 toolchain (this file's claims were not re-run on 1.27.3) with a go.mod `go`
-line of 1.26.0 or later, golang.org/x/sync v0.24.0 (errgroup) and fsnotify v1.10.1 unless a rule
-carries a version tag. fsnotify ran on darwin (kqueue); Linux (inotify) statements come from its
+Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, golang.org/x/sync
+v0.25.0 (errgroup) and fsnotify v1.10.1 unless a rule carries a version tag. fsnotify ran on darwin (kqueue); Linux (inotify) statements come from its
 source and the man pages (docs). A log collector that loses or duplicates lines still exits 0 and
 passes a test that writes a file once and reads it once: test rotation, truncation, a stalled sink
 and a signal during the last flush. The code is one log collector: `Follow` → `Batch` →
@@ -94,11 +93,12 @@ func run(ctx context.Context, path, ckpt, url string, poll time.Duration) error 
 
 `main` calls `run(context.Background(), …)` and exits 1 on any error. `SaveCheckpoint` writes
 `device:inode offset` with `WriteFileAtomic`; `LoadCheckpoint` returns the zero `Pos` if there is
-none. Delivery is at-least-once, SIGTERM included. As a process against a real HTTP sink (25 000
-lines, SIGTERM, restart, 1 000 more), 70 runs: exit 0 both times and no line lost in all 70; the
-batch in flight at the signal arrived twice (500 lines) in 4, because the sink had taken the POST
-the signal canceled and the final flush resent it; a receiver that drops repeated keys saw every
-line once in 70 of 70.
+none. Delivery is at-least-once, SIGTERM included. As a process against a real HTTP sink that takes
+5 ms per POST (25 000 lines, SIGTERM, restart, 1 000 more), 70 runs: no line lost in all 70, exit
+0 both times in 69 (the other got its SIGTERM before `signal.NotifyContext` ran and died with
+143); the batch in flight at the signal arrived twice (500 lines) in 29, because the sink had taken
+the POST the signal canceled and the final flush resent it; a receiver that drops repeated keys saw
+every line once in 70 of 70.
 
 - **A component stopped by the signal returns nil, not `ctx.Err()`.** `Wait` keeps the first error:
   with the sink hung at SIGTERM the follower's `context.Canceled` won, the final flush's `context
@@ -234,9 +234,11 @@ after rename, create and append.
   not pair events. Reported by: none — test or review.
 - **`Event.Name` is `filepath.Join(dir, name)`, so it is clean.** `./app.log` and `dir/./app.log`
   never matched: no wake-ups, no error. Reported by: none — test or review.
-- **Events coalesce, by a count that varies widely.** 10, 1 000 and 10 000 appends gave 1–9,
-  317–908 and 5 688–7 772 WRITE events to a draining reader over 12 runs, and 1–2 to one stalled for
-  500 ms (darwin); inotify merges identical unread events (docs). An event means "read to EOF". The writer was never slowed.
+- **Events coalesce, by a count that varies widely.** 10, 1 000 and 10 000 appends gave 6–9,
+  604–977 and 5 559–6 105 WRITE events to a draining reader over 12 runs, and 2 to one stalled for
+  500 ms (darwin); inotify merges identical unread events (docs). An event means "read to EOF". The
+  writer never blocked: 10 000 appends took 25–30 ms with no watcher or a stalled reader, 36–39 ms
+  beside a draining reader in the same process.
   Reported by: none — test or review.
 - **An unread `Errors` channel stops `Events`.** After one backend error (EMFILE, darwin) a reader
   of `Events` alone got nothing more, 3 of 3 runs. On Linux a full queue arrives as
@@ -256,16 +258,17 @@ filesystems), write, `Chmod(perm)` (`CreateTemp` makes 0600), `Sync`, close, `os
 directory; any error removes the temp file. `RemoveStaleTemps(path)` deletes leftover temp files.
 
 - **`os.WriteFile` truncates, then writes.** A reader looping `os.ReadFile` while a writer replaced
-  256 KiB for 1 s saw 187 empty and 67 partial files out of 4 554; a 15-byte checkpoint overwritten
-  by a process killed with SIGKILL after 400 ms held 445 857 792 bytes of the new value. With
-  `WriteFileAtomic`: 0 empty, 0 partial, the old 15 bytes after SIGKILL, plus a stray temp file.
+  256 KiB for 1 s saw 1 984 empty and 3 335 partial files out of 12 371; a 15-byte checkpoint
+  overwritten with 1 GiB by a process killed with SIGKILL 20 ms into the write held 652 673 024
+  bytes of the new value. With `WriteFileAtomic`: 0 empty and 0 partial (3 112 reads), the old 15
+  bytes after SIGKILL, plus a stray temp file.
   Reported by: none — test or review.
 - **Power loss (docs):** rename(2) replaces atomically, but fsync(2) on the file does not make the
   directory entry durable: sync the directory (Linux). On darwin `Sync` uses F_FULLFSYNC (source).
 - **Checkpoint after the sink acknowledged.** Crash between the two steps of a batch: send then
   checkpoint → that batch delivered twice, nothing lost (at-least-once); checkpoint then send → the
   batch lost. The daemon killed with SIGKILL and restarted: 50 000 of 50 000 lines, 500 duplicates
-  (one batch) in 12 of 17 runs over two test programs; none by key, as the re-read batch was cut
+  (one batch) in 13 of 17 runs; none by key, as the re-read batch was cut
   at the same lines (not guaranteed: a batch cut by the timer can differ). Reported by: none — test
   or review.
 
@@ -279,12 +282,12 @@ interrupted is sent again unchanged, so its key is the same: the sink may alread
 - **The final flush needs a context that is not canceled yet.** After the signal: the root context
   failed the POST with `context canceled` at once; so did `context.WithTimeout(root, 5*time.Second)`
   (a child of a canceled context is born canceled); `context.WithTimeout(context.WithoutCancel(root),
-  5*time.Second)` delivered in 52 ms `(toolchain ≥1.21)`. Reported by: none — test or review.
+  5*time.Second)` delivered (under 1 ms to a local listener) `(toolchain ≥1.21)`. Reported by: none — test or review.
 - **A new slice per batch.** With `batch = batch[:0]` and a flush that kept its slice (a retry
   queue), the kept batches read `[4 5 6] [4 5 6]`. Reported by: none — test or review.
 - **A bounded channel, not a goroutine per line.** 200 000 lines into a stalled sink: `go
-  send(line)` → 200 000 goroutines, +144.5 MiB heap, +390.8 MiB stacks; a 1 000-line channel → one
-  goroutine, +0.2 MiB; the follower stops reading (the file is the buffer). Reported by: none —
+  send(line)` → 200 000 goroutines, +114.6 MiB heap, +391.1 MiB stacks; a 1 000-line channel → one
+  goroutine, +0.1 MiB; the follower stops reading (the file is the buffer). Reported by: none —
   test or review.
 
 ## The HTTP sink
@@ -293,10 +296,11 @@ Client and Transport: [http-client](http-client.md). `HTTPSink.Send(ctx, key, bo
 tries with `time.NewTimer` + `select` on `ctx.Done()`, honours `Retry-After`, else full jitter
 (`rand.N`, math/rand/v2; gosec G404 needs a `//nolint`); retries network errors, 429 and 5xx but
 501; stops on any other status; builds a new request and `bytes.Reader` per try. Against a real
-listener: 503, 503, 200 → 3 tries, each with the full body and one key; `Retry-After: 1` → 1.003 s
-gap; 400, 401, 413, 501 → 1 try; cancel during a `Retry-After: 5` wait → returned in 102 ms.
+listener: 503, 503, 200 → 3 tries, each with the full body and one key; `Retry-After: 1` → 1.001 s
+gap; 400, 401, 413, 501 → 1 try; cancel during a `Retry-After: 5` wait → returned under 1 ms
+after the cancel.
 
-- **`time.Sleep` between tries** returned 5 s after the cancel; under systemd's stop timeout a
+- **`time.Sleep` between tries** returned 4.7 s after the cancel (the rest of the 5 s wait); under systemd's stop timeout a
   long backoff ends in SIGKILL. Reported by: none — test or review.
 - **A new request and reader per try.** Reusing one `*http.Request` worked only on a reused
   connection; on a new one it failed, and a body without `GetBody` arrived empty with a 200. With
@@ -306,13 +310,13 @@ gap; 400, 401, 413, 501 → 1 try; cancel during a `Retry-After: 5` wait → ret
 - **Derive the key from the batch.** A random key per `flush` call let the batch canceled at
   SIGTERM arrive under two keys. Positions alone repeat: copytruncate keeps the inode and restarts
   the offsets, and with `dev:ino:first-last` a deduplicating receiver dropped 100 of 100 new lines
-  (3 of 3 runs); with the content hash added, 0. The key repeats only for the same bytes at the
+  (2 of 2 runs); with the content hash added, 0. The key repeats only for the same bytes at the
   same place: identical lines rewritten at the same offsets after a copytruncate share it, and a
   deduplicating receiver dropped them (100 of 100, 2 of 2 runs). Reported by: none — test or review.
 
 ## Kafka as the sink
 
-franz-go v1.22.1, run only against an unreachable broker; the client: [kafka](kafka.md).
+franz-go v1.22.4, run against an unreachable broker; the client: [kafka](kafka.md).
 Stop tailing, then `Flush` with `context.WithTimeout(context.WithoutCancel(ctx), d)`, then `Close`.
 A timed-out `Flush` returned `context deadline exceeded`, the record still buffered. `Close` fails
 buffered records with `kgo.ErrClientClosed` through promises it does not wait for: wait on a
@@ -327,7 +331,7 @@ promises that returned nil. Reported by: none — test or review.
 turns each SIGHUP into a non-blocking send on `wake` (logrotate postrotate, `systemctl reload`).
 
 - **SIGHUP without `Notify` kills the daemon**: `kill -HUP` → exit status 129. With the handler and
-  a 1 h poll, SIGHUP delivered waiting lines in 516 ms (1 s batches) and the process kept running. A
+  a 1 h poll, SIGHUP delivered waiting lines in 558 ms (1 s batches) and the process kept running. A
   receiver busy for 500 ms missed a SIGHUP on an unbuffered channel and got it on a 1-buffered one:
 
   | `signal.Notify` channel | vet sigchanyzer | staticcheck SA1017 | gopls |
@@ -378,8 +382,8 @@ turns each SIGHUP into a non-blocking send on `wake` (logrotate postrotate, `sys
 
 ## Official sources
 
-- [bufio](https://pkg.go.dev/bufio), [os](https://pkg.go.dev/os), [os/signal](https://pkg.go.dev/os/signal), [context](https://pkg.go.dev/context), [errgroup v0.24.0](https://pkg.go.dev/golang.org/x/sync@v0.24.0/errgroup)
+- [bufio](https://pkg.go.dev/bufio), [os](https://pkg.go.dev/os), [os/signal](https://pkg.go.dev/os/signal), [context](https://pkg.go.dev/context), [errgroup v0.25.0](https://pkg.go.dev/golang.org/x/sync@v0.25.0/errgroup)
 - [fsnotify v1.10.1](https://pkg.go.dev/github.com/fsnotify/fsnotify@v1.10.1) and its [README](https://github.com/fsnotify/fsnotify/blob/v1.10.1/README.md)
 - [inotify(7)](https://man7.org/linux/man-pages/man7/inotify.7.html), [rename(2)](https://man7.org/linux/man-pages/man2/rename.2.html), [fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html)
 - systemd [service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html), [kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html), [exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html), [sd_notify](https://www.freedesktop.org/software/systemd/man/latest/sd_notify.html); [go-systemd daemon](https://pkg.go.dev/github.com/coreos/go-systemd/v22/daemon)
-- [franz-go kgo v1.22.1](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kgo@v1.22.1); [RFC 9110 Retry-After](https://www.rfc-editor.org/rfc/rfc9110#name-retry-after)
+- [franz-go kgo v1.22.4](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kgo@v1.22.4); [RFC 9110 Retry-After](https://www.rfc-editor.org/rfc/rfc9110#name-retry-after)

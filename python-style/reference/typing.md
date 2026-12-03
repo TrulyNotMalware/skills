@@ -1,6 +1,6 @@
 # Type annotations
 
-Applies to Python 3.14, mypy 2.4, ruff 0.17. The rule of this skill is that **no annotation is
+Applies to Python 3.15, mypy 2.4, ruff 0.17. The rule of this skill is that **no annotation is
 left out**. This file gives the reasons, the modern spelling, and the places where a fully
 annotated program is still wrong.
 
@@ -55,7 +55,7 @@ def test_bump() -> None:
   `@contextmanager`/`@asynccontextmanager` is annotated as the generator it is,
   `Generator[T]`/`AsyncGenerator[T]`, not as a context manager. Current typeshed deprecates the
   `Iterator`/`AsyncIterator` overloads of both decorators: ty reports `deprecated` by default and
-  exits 1 (ty 0.0.92), pyright does in strict mode or with `reportDeprecated` on (pyright
+  exits 1 (ty 1.0), pyright does in strict mode or with `reportDeprecated` on (pyright
   1.1.414), ruff `UP052` flags it (preview). mypy 2.3 and 2.4 bundle older stubs and accept both
   spellings.
 - When a caller needs `close()`/`aclose()`, say so: a generator the caller wraps in
@@ -114,7 +114,7 @@ def first[T](items: list[T]) -> T:
   `UP047` flags a module-level `TypeVar` used for a generic function.
 - A default of `None` needs `| None` in the annotation. `def f(x: int = None)` is an error in
   mypy 2.4; there is no implicit `Optional`.
-- **Annotations are evaluated lazily on Python 3.14.** A class can be named in an annotation
+- **Annotations are evaluated lazily since Python 3.14.** A class can be named in an annotation
   before it is defined, without quotes, and `from __future__ import annotations` is no longer
   needed. Do not add it to new modules.
 
@@ -123,16 +123,26 @@ def first[T](items: list[T]) -> T:
 Lazy evaluation makes `if TYPE_CHECKING:` imports work for ordinary code and breaks them for code
 that reads annotations at runtime:
 
-| Annotation uses a name imported only under `TYPE_CHECKING` | Result (Python 3.14) |
+| Annotation uses a name imported only under `TYPE_CHECKING` | Result (Python 3.15) |
 |---|---|
 | plain function, method, `@dataclass` field type | works; the annotation is never evaluated |
 | `ClassVar` or `InitVar` itself, in a `@dataclass` | no error; **the attribute silently becomes an ordinary field** and a constructor argument |
 | anything that reads `__annotations__` or calls `typing.get_type_hints` | `NameError` at that moment |
 | Pydantic model field | the module imports; **the first instantiation fails** with `PydanticUserError: ... is not fully defined` |
 
-- ruff's `TC` rules ask for such imports to be moved into a `TYPE_CHECKING` block, and their fix
-  (applied with `--unsafe-fixes`) does it for a Pydantic model too. The result imports, passes
-  `mypy --strict`, and fails on first use. Either leave `TC` off, or declare the runtime users:
+A `lazy from module import Name` (Python 3.15) instead of the `TYPE_CHECKING` block works in all
+four rows: the name exists and the module is loaded when the annotation is first read (`ClassVar`
+and `InitVar` keep their meaning; `__annotations__`, `get_type_hints` and Pydantic 2.14 resolve
+the type). It still delays the module's import-time work
+([structure](structure.md#modules-and-imports)).
+
+- ruff's `TC` rules ask for such imports to be moved out of the runtime path. Below
+  `target-version = "py315"` their fix (applied with `--unsafe-fixes`) moves them into a
+  `TYPE_CHECKING` block, for a Pydantic model too; the result imports, passes `mypy --strict`, and
+  fails on first use. At `py315` the fix writes `lazy from module import Name` instead, which keeps
+  the rows above working, unless the module is listed in `lint.flake8-tidy-imports.ban-lazy`; then
+  it falls back to the `TYPE_CHECKING` block (ruff 0.17). Below `py315`, either leave `TC` off, or
+  declare the runtime users:
 
 ```toml
 [tool.ruff.lint.flake8-type-checking]
@@ -146,7 +156,8 @@ runtime-evaluated-decorators = ["pydantic.dataclasses.dataclass"]
   class is followed. Parameters of functions that a framework inspects (FastAPI route handlers,
   dependency functions) are not covered at all. Keep `TC` off for those modules.
 - Use `TYPE_CHECKING` to break an import cycle or to avoid an expensive import that only
-  annotations need, and only where nothing evaluates the annotations at runtime.
+  annotations need, and only where nothing evaluates the annotations at runtime. On Python 3.15 a
+  `lazy` import also avoids the expensive import and keeps runtime readers working (above).
 
 ## What a fully annotated program still gets wrong
 
@@ -272,7 +283,7 @@ def open_mode(mode: Literal["r", "w"]) -> str:
 - `Protocol` describes what a collaborator must be able to do without a base class. Classes
   match by shape; `EmailNotifier` above never mentions `Notifier`.
 - `@runtime_checkable` lets `isinstance(obj, SomeProtocol)` run, but it checks only that the
-  member names exist (Python 3.14). A method with another signature, an attribute that is not
+  member names exist (Python 3.15). A method with another signature, an attribute that is not
   callable and a data member of the wrong type all pass, and the mismatch fails at the call. When
   the object is typed `object` or `Any`, mypy then treats it as the protocol, and neither
   `mypy --strict`, pyright nor ruff reports it. With a concrete static type, mypy
@@ -284,8 +295,8 @@ def open_mode(mode: Literal["r", "w"]) -> str:
 
 ## When the project uses ty or pyright
 
-Measured with ty 0.0.92 and pyright 1.1.414 (pyright not re-run since) against `mypy --strict` (mypy
-2.4). All three report a missing return, `int = None`, a misspelled `TypedDict` key, `@override`
+Measured with ty 1.0.0 and pyright 1.1.414 against `mypy --strict` (mypy 2.4.1), on Python 3.15.
+All three report a missing return, `int = None`, a misspelled `TypedDict` key, `@override`
 without a base method, a member missed before `assert_never`, `aclosing()` of an `AsyncIterator`,
 `Final` reassignment, a `NewType` mix-up, an unresolved import inside a function and an unawaited
 coroutine (a warning in ty). These differ:
@@ -295,8 +306,8 @@ coroutine (a warning in ty). These differ:
   skill's annotation rule; keep it on.
 - **Bare generics and `Any` returns pass by default.** A bare `list` or `dict` is reported by ty
   only with `missing-type-argument` enabled, by pyright only in strict mode. Returning `Any` from
-  `-> int` (mypy `no-any-return`) is reported by ty only with `unsound-return-statement`, by
-  pyright in neither mode.
+  `-> int` (mypy `no-any-return`) is reported by ty only with `unsound-return` (named
+  `unsound-return-statement` before ty 1.0), by pyright in neither mode.
 - **Unreachable code is not reported by default.** Neither ty nor pyright, standard or strict,
   reports a statement after an `isinstance` branch that always returns, after `return`, `raise`
   or `sys.exit()`, or under `x is None` on an `int`; pyright strict reports only the unnecessary
@@ -314,15 +325,18 @@ coroutine (a warning in ty). These differ:
   `# type: ignore[...]` as bare, whatever the code. Write `# ty: ignore[rule]` or
   `# pyright: ignore[rule]`. ruff `PGH003` flags a bare `type: ignore` and a bare
   `pyright: ignore`, not a bare `ty: ignore`; ty's `blanket-ignore-comment` is off by default.
-- **ty is 0.0.x.** Rule names and default levels change between releases; `ty explain rule` lists
-  the current ones. In 0.0.92 a warning already makes `ty check` exit 1, so `--error-on-warning`,
+- **ty 1.0 renamed many 0.0.x rules**: `unresolved-import` is `import-not-found`,
+  `unresolved-attribute` is `missing-attribute`, `invalid-key` is `invalid-typed-dict-key`, and a
+  missing return is `invalid-implicit-return`. An old name in a `ty: ignore[...]` comment or in the
+  configuration still applies, with a `renamed-rule` warning; `ty explain rule` lists the current
+  names. A warning makes `ty check` exit 1 (ty 1.0, as in 0.0.92), so `--error-on-warning`,
   offered as the counterpart of `mypy --strict` (as popular guides suggest), adds no check.
 
 ## Gotchas
 
 - Agent leaves a helper or a test completely unannotated because the types are "obvious" - mypy skips its body unless `check_untyped_defs` is enabled directly or through `strict`.
 - Agent annotates an async generator as `AsyncIterator[T]` and a caller wraps it in `contextlib.aclosing` or binds it to an `AsyncGenerator` protocol - mypy `type-var`/protocol mismatch; write `AsyncGenerator[T]` when `aclose()` is part of the contract.
-- Agent annotates a `@contextmanager` function `-> Iterator[T]` - current typeshed deprecates that overload; ty fails the run (`deprecated`, ty 0.0.92) and ruff `UP052` flags it (preview); write `Generator[T]`.
+- Agent annotates a `@contextmanager` function `-> Iterator[T]` - current typeshed deprecates that overload; ty fails the run (`deprecated`, ty 1.0) and ruff `UP052` flags it (preview); write `Generator[T]`.
 - Agent omits `-> None` on an `__init__` that has annotated parameters - mypy `strict` accepts it, the rule of this skill does not; ruff `ANN204` reports it.
 - Agent types a decorator as `Callable[..., R]` - calls of every decorated function lose their argument checks; use `Callable[P, R]`.
 - Agent imports `ClassVar` only under `TYPE_CHECKING` - the dataclass turns the class variable into a field.
@@ -330,8 +344,8 @@ coroutine (a warning in ty). These differ:
 - Agent takes `Sequence[str]` and is called with a single string - it iterates over characters; nothing reports it.
 - Agent uses `isinstance(x, int)` to tell numbers from flags - `True` is an `int`.
 - Agent writes `def f(x: int = None)` - mypy error; write `int | None`.
-- Agent adds `from __future__ import annotations` out of habit on Python 3.14 - unnecessary, and it turns annotations into strings for libraries that read them.
-- Agent lets ruff `TC` move an import used by a Pydantic field under `TYPE_CHECKING` - imports and type-checks, fails on first instantiation.
+- Agent adds `from __future__ import annotations` out of habit on Python 3.14 or later - unnecessary, and it turns annotations into strings for libraries that read them.
+- Agent lets ruff `TC` move an import used by a Pydantic field under `TYPE_CHECKING` (its fix below `target-version = "py315"`) - imports and type-checks, fails on first instantiation.
 - Agent silences an error with a bare `# type: ignore` - later errors on that line are hidden too.
 - Agent uses `cast` to "convert" a value - nothing is converted or checked.
 - Agent returns `dict[str, Any]` from a function - every caller is unchecked; return a dataclass or `TypedDict`.
@@ -342,7 +356,7 @@ coroutine (a warning in ty). These differ:
 
 ## Official sources
 
-- [typing documentation](https://docs.python.org/3.14/library/typing.html)
-- [PEP 649: deferred evaluation of annotations](https://peps.python.org/pep-0649/), [PEP 695: type parameter syntax](https://peps.python.org/pep-0695/)
+- [typing documentation](https://docs.python.org/3.15/library/typing.html)
+- [PEP 649: deferred evaluation of annotations](https://peps.python.org/pep-0649/), [PEP 695: type parameter syntax](https://peps.python.org/pep-0695/), [PEP 810: explicit lazy imports](https://peps.python.org/pep-0810/)
 - [mypy: existing code and strictness flags](https://mypy.readthedocs.io/en/stable/existing_code.html)
 - [ruff: flake8-annotations (ANN)](https://docs.astral.sh/ruff/rules/#flake8-annotations-ann)

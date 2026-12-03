@@ -1,6 +1,6 @@
 # Kafka with aiokafka
 
-Applies to aiokafka 0.14 against Kafka 4.x (KRaft). Kafka delivers at-least-once by default and
+Applies to aiokafka 0.14 and 0.15 against Kafka 4.x (KRaft). Kafka delivers at-least-once by default and
 loses messages silently whenever the client is used like a function call. Every statement below
 was observed against a three-broker cluster, except those marked "from source".
 
@@ -46,16 +46,17 @@ async def publish(request: Request, topic: str, key: str, value: dict[str, Any])
   dropped, the only trace is a `RuntimeWarning: coroutine ... was never awaited`. An awaited
   `send` whose future is never awaited is delivered by the producer's background sender while the
   loop keeps running, and by `stop()`/`flush()` at the end; a process that exits right after the
-  `send` without `stop()` drops it, leaving at most a `ResourceWarning: Unclosed
-  AIOKafkaProducer`, and a broker error for it never reaches the caller (at most asyncio logs
-  `Future exception was never retrieved` when the future is garbage-collected). Inside a request use
-  `send_and_wait`, or keep the future and check it.
+  `send` without `stop()` drops it, leaving at most an asyncio `ERROR` log `Unclosed
+  AIOKafkaProducer` (a `ResourceWarning` only under `-W default`), and a broker error for it
+  never reaches the caller (at most asyncio logs `Future exception was never retrieved` when the
+  future is garbage-collected). Inside a request use `send_and_wait`, or keep the future and check
+  it.
 - A timeout or cancellation around `send_and_wait` does not cancel the publish. Once the message
   is queued it is still delivered although the caller saw `TimeoutError`; if the timeout hit
   before it was queued, it is not. The caller cannot tell which, so a retry can publish the event
   twice, also with `enable_idempotence=True` (that deduplicates the producer's own retries, not a
   second `send`). Put an event id in the message and dedupe in consumers.
-- Defaults (0.14): `enable_idempotence=False`, `acks=1`, `linger_ms=0`; `enable_idempotence=True`
+- Defaults (0.14 and 0.15): `enable_idempotence=False`, `acks=1`, `linger_ms=0`; `enable_idempotence=True`
   without `acks` sets `acks="all"` and rejects `acks=1`. With `acks=1` a leader that fails after
   acknowledging loses what its followers had not copied yet when one of them takes over: with
   lagging in-sync followers all 100 acknowledged messages were gone after the failover, also
@@ -76,8 +77,8 @@ async def publish(request: Request, topic: str, key: str, value: dict[str, Any])
   `NotEnoughReplicasError` after `request_timeout_ms` (40 s by default), and nothing was written.
   With `enable_idempotence=True` the same sends raised nothing: aiokafka does not expire idempotent
   batches and retries a retriable error such as `NotEnoughReplicasError` without end (from source;
-  non-retriable errors still fail the send), so `send_and_wait` waited until the ISR recovered (59.5
-  s in one measurement) and then succeeded. Bound the wait in the caller, and treat a timeout
+  non-retriable errors still fail the send), so `send_and_wait` waited until the ISR recovered (58.2
+  and 59.5 s in two measurements) and then succeeded. Bound the wait in the caller, and treat a timeout
   as "may still be delivered" (the timeout point above).
 - A serializer error (`TypeError: ... not JSON serializable`) is raised from `send`, before
   anything is queued.
@@ -147,8 +148,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
   producer, the consumer also receives the messages of **aborted** transactions. Set
   `isolation_level="read_committed"` when only committed events may be processed.
 - `auto_offset_reset` defaults to `"latest"`: a **new** consumer group starts at the end of the
-  topic and never sees existing messages. A consumer without `group_id` also starts at the end
-  and commits nothing.
+  topic and never sees existing messages. A consumer without `group_id` also starts at the end;
+  it never auto-commits, and an explicit `commit()` raises `IllegalOperation: Requires group_id`.
 - Auto-commit (the default, every 5 s) commits the position of the messages **handed to the
   application**, not the position processed. A message whose processing takes longer than the interval is committed while it is
   being handled; if the process dies then, the message is lost (observed: restart continued with
@@ -164,7 +165,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
   be idempotent (dedupe on a message id or an event version).
 - **A blocking call in the processing loop stops the heartbeats.** After `session_timeout_ms`
   (default 10 s) the coordinator drops the member and another member may already have received
-  the same messages; the consumer logs `Heartbeat session expired` and rejoins. A `commit()`
+  the same messages. What the consumer logs depends on what reaches the coordinator first: a
+  failed heartbeat logs a `WARNING` (`Heartbeat failed: local member_id was not recognized;
+  resetting and re-joining group`) and then `Heartbeat session expired`; a commit logs only an
+  `ERROR` (`OffsetCommit failed ... UnknownMemberIdError ..., will rejoin`). A `commit()`
   issued before the rejoin fails with `CommitFailedError`; one issued after it returns without
   error and commits nothing for the revoked partition. Awaited I/O keeps the heartbeats alive, but a single message
   whose processing exceeds `max_poll_interval_ms` (default 5 minutes, measured between two

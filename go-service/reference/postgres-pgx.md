@@ -1,10 +1,9 @@
 # PostgreSQL with pgx
 
-Applies to the Go 1.27.1 toolchain (this file's claims were not re-run on 1.27.3) with a go.mod `go`
-line of 1.26.0 or later, pgx v5.11.0 (`pgx`, `pgxpool`, `pgconn`, `pgtype`, `stdlib`) and
-golangci-lint v2.14 unless a rule carries a version tag. Every server behaviour below was measured
-against PostgreSQL 17.11 from darwin/arm64 (`runtime.NumCPU()` 8); "(docs)" and "(source)" mark what
-was read, not run. What all `database/sql` drivers share is in [database-sql](database-sql.md); this
+Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, pgx v5.13.0
+(`pgx`, `pgxpool`, `pgconn`, `pgtype`, `stdlib`), golangci-lint v2.15 and gopls v0.24 unless a rule
+carries a version tag. Every server behaviour below was measured against PostgreSQL 17.11 from
+darwin/arm64 (`runtime.NumCPU()` 18); "(docs)" and "(source)" mark what was read, not run. What all `database/sql` drivers share is in [database-sql](database-sql.md); this
 file covers pgx and where `database/sql` + `pgx/v5/stdlib` differs. pgx fails on paths a happy test
 never takes: an ignored error discards the whole transaction at commit, an unscanned row pins a
 connection until shutdown hangs, a timeout costs a reconnect by default, and a `timestamp` column
@@ -21,9 +20,9 @@ Contents: [Choosing pgxpool or database/sql](#choosing-pgxpool-or-databasesql) �
 
 | Pool | Cap | During the burst | Wall time |
 |---|---|---|---|
-| `sql.Open("pgx", dsn)` | none (`MaxOpenConns` 0) | 20 server backends; afterwards 18 closed (`MaxIdleConns` 2) | 1.2 s |
-| `pgxpool.New(ctx, dsn)` | `max(4, runtime.NumCPU())` = 8 | 8 acquired, 12 waiting | 3.1 s |
-| `stdlib.OpenDBFromPool(pool)` | the pgxpool's 8 | pgxpool 8 acquired while `db.Stats()` said `open=20 inuse=20` | 3.1 s |
+| `sql.Open("pgx", dsn)` | none (`MaxOpenConns` 0) | 20 server backends; afterwards 18 closed (`MaxIdleConns` 2) | 1.0 s |
+| `pgxpool.New(ctx, dsn)` | `max(4, runtime.NumCPU())` = 18 | 18 acquired, 2 waiting | 2.0 s |
+| `stdlib.OpenDBFromPool(pool)` | the pgxpool's 18 | pgxpool 18 acquired while `db.Stats()` said `open=20 inuse=20` | 2.0 s |
 
 - **`pgxpool` for PostgreSQL-only code; database/sql + stdlib when a library needs `*sql.DB`**
   (goose, sqlc's database/sql mode). `sql.Open("pgx", …)` gets database/sql's unbounded pool: size
@@ -65,7 +64,7 @@ func OpenPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 }
 ```
 
-`ParseConfig` defaults `(pgx v5.11)` and their DSN keys, as in `postgres://app@example.com:5432/app?pool_max_conns=20`:
+`ParseConfig` defaults `(pgx v5.13)` and their DSN keys, as in `postgres://app@example.com:5432/app?pool_max_conns=20`:
 
 | Setting | Default | DSN key |
 |---|---|---|
@@ -143,8 +142,8 @@ func (r *UserRepo) Create(ctx context.Context, email string) (int64, error) {
 | Configuration | Returned | Error | `Is(DeadlineExceeded)` | Connection | Server query |
 |---|---|---|---|---|---|
 | pgxpool, default | 200 ms | `timeout: context deadline exceeded` (`pgconn.Timeout` true, `SafeToRetry` false) | true | destroyed | gone at +0.3 s |
-| pgxpool + `CancelOnServer` | 340 ms | `canceling statement due to user request (SQLSTATE 57014)` | **false** | kept | canceled |
-| pgxpool + `statement_timeout=100ms`, ctx 1 s | 110 ms | `canceling statement due to statement timeout (SQLSTATE 57014)` | **false** | kept | canceled |
+| pgxpool + `CancelOnServer` | 305 ms | `canceling statement due to user request (SQLSTATE 57014)` | **false** | kept | canceled |
+| pgxpool + `statement_timeout=100ms`, ctx 1 s | 101 ms | `canceling statement due to statement timeout (SQLSTATE 57014)` | **false** | kept | canceled |
 | pgxpool + `statement_timeout=200ms` | 200 ms | ctx won: `timeout: context deadline exceeded` | true | destroyed | gone |
 | database/sql + stdlib | 200 ms | `timeout: context deadline exceeded` | true | replaced | gone |
 
@@ -177,10 +176,10 @@ func CancelOnServer(cfg *pgxpool.Config) {
   A ctx already canceled before the call returned `context canceled` and kept the connection.
 - **With `statement_timeout` or `CancelOnServer` a timeout is 57014, not `context.DeadlineExceeded`**,
   so `errors.Is` alone files it as a database failure. With the handler a plain cancel also ends
-  as 57014 (at 312 ms, `Is(err, context.Canceled)` false): read the caller's `ctx.Err()` when the
+  as 57014 (at 305 ms, `Is(err, context.Canceled)` false): read the caller's `ctx.Err()` when the
   difference matters. Reported by: none — test or review.
 - **`statement_timeout`** (`cfg.ConnConfig.RuntimeParams["statement_timeout"] = "5s"` or the DSN)
-  kept the connection, and also bounded a query whose ctx had no deadline (57014 at 107 ms).
+  kept the connection, and also bounded a query whose ctx had no deadline (57014 at 101 ms).
 
 ## Transactions
 
@@ -251,7 +250,8 @@ func leak(ctx context.Context, pool *pgxpool.Pool, b *pgx.Batch) {
 - **Each leak holds a connection, and shutdown never finishes**: with `MaxConns` 2, abandoned rows
   plus an unscanned `QueryRow` made the next query fail at its 300 ms deadline (rows read to the
   end released theirs). `pool.Close()` "blocks until all connections are returned" (doc): with one
-  unscanned `QueryRow` it was still blocked after 3 s (a fatal deadlock with no other goroutine).
+  unscanned `QueryRow` it was still blocked after 3 s; in a program with no other goroutine the
+  runtime ended it about 60 s later with `fatal error: all goroutines are asleep - deadlock!`.
 - **Iterating by hand**: `defer rows.Close()` after the error check (pgx's `Close` returns nothing,
   so errcheck stays quiet), then `rows.Err()` after the loop: `SELECT 10/(5-g) FROM
   generate_series(1,10) g` gave `Query` nil, four rows, then `division by zero (SQLSTATE 22012)`
@@ -291,7 +291,7 @@ America/New_York:
   `text[]` ↔ `[]string` works both ways (NULL → nil slice, `'{}'` → empty); jsonb scans into a
   struct, `map[string]any` (numbers as `float64`) or `[]byte`, and SQL NULL into a struct fails.
 - **database/sql + stdlib scans `text[]` into `*[]string` and `jsonb` into a struct only on
-  go1.27** `(toolchain ≥1.27)` `(pgx ≥5.11)`: the same module (`go 1.26` line) built by go1.26.8
+  go1.27** `(toolchain ≥1.27)` `(pgx ≥5.11)`: the same module (`go 1.26` line) built by go1.26.11
   failed with `unsupported Scan, storing driver.Value type string into type *[]string` (`[]uint8`
   for jsonb). pgx's stdlib implements Go 1.27's `driver.RowsColumnScanner` behind a go1.27 tag.
 
@@ -308,7 +308,7 @@ func postTags(ctx context.Context, db *sql.DB, id int64) ([]string, error) {
 `SQLScanner` finds the PostgreSQL type by the destination's Go type: `[]string` is known, a struct
 or map for `jsonb` is not (`cannot find registered type for *main.Doc`, both toolchains) until its
 pointer type is registered: after `m.RegisterDefaultPgType(&doc, "jsonb")` a struct and a
-`map[string]any` scanned on go1.26.8 and go1.27.1; `RegisterDefaultPgType(Doc{}, "jsonb")` still
+`map[string]any` scanned on go1.26.11 and go1.27.4; `RegisterDefaultPgType(Doc{}, "jsonb")` still
 failed. Or scan `jsonb` into `[]byte` and `json.Unmarshal`.
 
 ## Statement cache and PgBouncer
@@ -349,7 +349,7 @@ twice more on each connection:
 
 ## Official sources
 
-- pgx v5.11.0: [pgx](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.11.0) (package doc: PgBouncer), [pgxpool](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.11.0/pgxpool), [pgconn](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.11.0/pgconn), [pgtype](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.11.0/pgtype), [stdlib](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.11.0/stdlib), [CHANGELOG](https://github.com/jackc/pgx/blob/v5.11.0/CHANGELOG.md)
+- pgx v5.13.0: [pgx](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.13.0) (package doc: PgBouncer), [pgxpool](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.13.0/pgxpool), [pgconn](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.13.0/pgconn), [pgtype](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.13.0/pgtype), [stdlib](https://pkg.go.dev/github.com/jackc/pgx/v5@v5.13.0/stdlib), [CHANGELOG](https://github.com/jackc/pgx/blob/v5.13.0/CHANGELOG.md)
 - Package [database/sql/driver](https://pkg.go.dev/database/sql/driver) (`RowsColumnScanner`) and the [Go 1.27 release notes](https://go.dev/doc/go1.27)
 - PostgreSQL 17: [error codes](https://www.postgresql.org/docs/17/errcodes-appendix.html), [date/time types](https://www.postgresql.org/docs/17/datatype-datetime.html), [numeric types](https://www.postgresql.org/docs/17/datatype-numeric.html), [statement_timeout](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-STATEMENT-TIMEOUT), [canceling requests](https://www.postgresql.org/docs/17/protocol-flow.html#PROTOCOL-FLOW-CANCELING-REQUESTS)
 - PgBouncer [max_prepared_statements](https://www.pgbouncer.org/config.html#max_prepared_statements)

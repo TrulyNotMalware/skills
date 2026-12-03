@@ -1,8 +1,11 @@
 # Security and authentication
 
-Applies to the Go 1.27.1 toolchain (this file's claims were not re-run on 1.27.3) with a go.mod `go`
-line of 1.26.0 or later, github.com/golang-jwt/jwt/v5 v5.3.1 and golang.org/x/crypto v0.58.0 unless
-a rule carries a version tag. Each mistake here accepts what it should reject: a token without an
+Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later,
+github.com/golang-jwt/jwt/v5 v5.4.0 and golang.org/x/crypto v0.59.0 unless a rule carries a version
+tag. The JWT table and bullets, the bcrypt limits, cookies and `CrossOriginProtection` were re-run
+on go1.27.4 (cookies and `CrossOriginProtection` also on go1.26.11); the 19-row `Verifier` test,
+bcrypt timings, client IP and Host header were last run on go1.27.1 with v5.3.1 and v0.58.0 (not
+re-run; bcrypt's source is unchanged in v0.59.0). Each mistake here accepts what it should reject: a token without an
 expiry, a password with a different tail, a cross-site POST, a forged client address. gosec flags
 most weak random sources and cookie attributes; nothing reported the JWT (bar errcheck on a
 single-value `MapClaims` assertion), password, comparison, CORS or client-IP pitfalls.
@@ -76,7 +79,7 @@ an option fails only specific rows: RS512 and PS256 (`WithValidMethods`), no `ex
 a wrong or missing `iss` or `aud`, `exp` 10 s ago (leeway), no `sub` (`Validate`); so does removing the
 empty-value guard.
 
-What `jwt.Parse` did (golang-jwt v5.3.1); code relying on any **bold** default is reported by
+What `jwt.Parse` did (golang-jwt v5.4.0); code relying on any **bold** default is reported by
 nothing (none — test or review). Every claim error also matches `jwt.ErrTokenInvalidClaims`, and
 its text starts with `token has invalid claims: `.
 
@@ -84,7 +87,7 @@ its text starts with `token has invalid claims: `.
 |---|---|---|---|
 | no `exp` | defaults | **accepted — never expires** | — |
 | no `exp` | `WithExpirationRequired()` | `token is missing required claim: exp claim is required` | `ErrTokenRequiredClaimMissing` |
-| `exp` 30 s ago | defaults / `WithLeeway(time.Minute)` | `token is expired` / accepted | `ErrTokenExpired` |
+| `exp` 30 s ago | defaults / `WithLeeway(time.Minute)` | `token is expired by 30s` (`token is expired` before v5.4.0) / accepted | `ErrTokenExpired` |
 | `nbf` 30 s ahead | defaults / `WithLeeway(time.Minute)` | `token is not valid yet` / accepted | `ErrTokenNotValidYet` |
 | `iat` 1 h ahead | defaults / `WithIssuedAt()` | **accepted** / `token used before issued` | `ErrTokenUsedBeforeIssued` |
 | any `iss`, any `aud` | no `WithIssuer`, no `WithAudience` | **accepted — not checked** | — |
@@ -113,8 +116,8 @@ its text starts with `token has invalid claims: `.
 - **`jwt.MapClaims` numbers are `float64`**: an `int64` above 2^53 loses digits and
   `mc["n"].(int)` fails; `jwt.WithJSONNumber()` keeps `json.Number` (go-style skill, types-data).
   Reported by: `golangci:errcheck (standard)` with `check-type-assertions`, single-value form only.
-- **Times are whole seconds** (`jwt.TimePrecision`): a 500 ms token issued at :00.200 is expired
-  on issue, and a token is expired at its `exp` instant. Reported by: none — test or review.
+- **Times are whole seconds** (`jwt.TimePrecision`): a 500 ms token issued at :00.158 was expired
+  on issue (`token is expired by 0s`), and a token is expired at its `exp` instant. Reported by: none — test or review.
 
 ## Passwords
 
@@ -151,7 +154,7 @@ func (h *Hasher) acquire(ctx context.Context) error {
 func (h *Hasher) release() { <-h.slots }
 ```
 
-- **The 72-byte limit is enforced on one side only** `(x/crypto v0.58)`. `GenerateFromPassword` rejects
+- **The 72-byte limit is enforced on one side only** `(x/crypto v0.59)`. `GenerateFromPassword` rejects
   73 bytes (25 Hangul characters are 75) with `bcrypt.ErrPasswordTooLong`, but `CompareHashAndPassword`
   matches a 72-byte password's hash against those bytes plus 22 more, so hashes from a truncating
   library accept any password sharing the first 72 bytes. Reported by: none — test or review.
@@ -246,7 +249,8 @@ func BrowserAPI(mux http.Handler, frontend string) (http.Handler, error) {
 - **Route-level CORS never sees the preflight.** With `mux.Handle("POST /x", cors(h))`, `OPTIONS /x`
   got `405 Allow: POST` and no CORS headers; with a `/` catch-all, 200 from `/` and none either
   ([http-server](http-server.md) has the pattern rules). Reported by: none — test or review.
-- **`http.CrossOriginProtection`** `(toolchain ≥1.25)`, identical on go1.25.0 to go1.27.1 except the last row:
+- **`http.CrossOriginProtection`** `(toolchain ≥1.25)`, identical on go1.25.0 to go1.27.1, go1.26.11
+  and go1.27.4 except the last row:
 
   | Request | Result |
   |---|---|
@@ -344,7 +348,7 @@ secret nested in a struct: see [config-observability](config-observability.md) f
 
 ## Official sources
 
-- [golang-jwt/jwt v5.3.1](https://pkg.go.dev/github.com/golang-jwt/jwt/v5@v5.3.1), its [migration guide](https://github.com/golang-jwt/jwt/blob/v5.3.1/MIGRATION_GUIDE.md) and [RFC 8725, JWT Best Current Practices](https://www.rfc-editor.org/rfc/rfc8725)
-- [x/crypto/bcrypt v0.58.0](https://pkg.go.dev/golang.org/x/crypto@v0.58.0/bcrypt), [crypto/subtle](https://pkg.go.dev/crypto/subtle), [hmac.Equal](https://pkg.go.dev/crypto/hmac#Equal), [rand.Text](https://pkg.go.dev/crypto/rand#Text)
+- [golang-jwt/jwt v5.4.0](https://pkg.go.dev/github.com/golang-jwt/jwt/v5@v5.4.0), its [migration guide](https://github.com/golang-jwt/jwt/blob/v5.4.0/MIGRATION_GUIDE.md), [v5.4.0 release notes](https://github.com/golang-jwt/jwt/releases/tag/v5.4.0) and [RFC 8725, JWT Best Current Practices](https://www.rfc-editor.org/rfc/rfc8725)
+- [x/crypto/bcrypt v0.59.0](https://pkg.go.dev/golang.org/x/crypto@v0.59.0/bcrypt), [crypto/subtle](https://pkg.go.dev/crypto/subtle), [hmac.Equal](https://pkg.go.dev/crypto/hmac#Equal), [rand.Text](https://pkg.go.dev/crypto/rand#Text)
 - [http.Cookie](https://pkg.go.dev/net/http#Cookie), [http.SetCookie](https://pkg.go.dev/net/http#SetCookie), [http.CrossOriginProtection](https://pkg.go.dev/net/http#CrossOriginProtection), [Go 1.25 release notes](https://go.dev/doc/go1.25) and [httputil.ReverseProxy](https://pkg.go.dev/net/http/httputil#ReverseProxy) (Director versus Rewrite and `SetXForwarded`)
 - [Fetch standard: the CORS protocol](https://fetch.spec.whatwg.org/#http-cors-protocol) and [CORS and HTTP caches](https://fetch.spec.whatwg.org/#cors-protocol-and-http-caches)

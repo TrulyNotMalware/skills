@@ -1,6 +1,6 @@
 # Pydantic models, request bodies, settings
 
-Applies to Pydantic 2.14, pydantic-settings 2.16, FastAPI 0.162. A `BaseModel` validates
+Applies to Pydantic 2.14, pydantic-settings 2.16, FastAPI 0.165. A `BaseModel` validates
 **input on construction** and nothing else unless configured: defaults, later assignments, and
 objects built with `model_construct()` are not checked. `BaseSettings` sets `validate_default=True`,
 so its defaults are validated and its field validators run on them; assignments are still
@@ -45,6 +45,7 @@ Contents: [What is and is not validated](#what-is-and-is-not-validated) ·
 
 ```python
 from datetime import UTC, datetime
+from typing import Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -63,7 +64,7 @@ class Booking(BaseModel):
         return value.strip()
 
     @model_validator(mode="after")
-    def check_range(self) -> "Booking":
+    def check_range(self) -> Self:
         if self.ends_at <= self.starts_at:
             raise ValueError("ends_at must be after starts_at")
         return self
@@ -71,7 +72,7 @@ class Booking(BaseModel):
 
 - When the project uses SQLModel: a `table=True` model does not validate, neither on construction
   nor as a FastAPI body parameter. `Hero(name=1, age="x")`, and `Hero(age=-5)` without the required
-  `name`, are accepted; a body `{"age": "x"}` reaches the handler with `200` (sqlmodel 0.0.48).
+  `name`, are accepted; a body `{"age": "x"}` reaches the handler with `200` (sqlmodel 0.0.48 and 0.0.50).
   `Hero.model_validate(...)` and non-table models do raise. Declare bodies with a non-table model
   (`HeroCreate`) and build the row with `Hero.model_validate(hero_create)`.
 
@@ -151,7 +152,7 @@ assert changes(ItemUpdate.model_validate({})) == {}
   response with a declared response model; `model_dump(mode="json")` keeps the `nan` float, and a
   `JSONResponse` or plain dict fails with `500`. The `null` needs the default response class: the
   same route answers `500` when it sets `response_class=JSONResponse` or the application sets
-  `default_response_class=JSONResponse` (FastAPI 0.162). To refuse non-finite values use
+  `default_response_class=JSONResponse` (FastAPI 0.165). To refuse non-finite values use
   `Field(allow_inf_nan=False)`; it acts on validation, so a returned instance built without
   validation still sends `null`.
 - A handler that returns a plain `dict` without a response model goes through
@@ -173,7 +174,7 @@ assert changes(ItemUpdate.model_validate({})) == {}
   in nested models that do not inherit the base, keep the default format, so one body mixes both.
   Normalize with a type alias instead. The alias below keeps `date-time` in the schema, applies
   inside lists, and sends UTC as `Z`; a `PlainSerializer(..., return_type=str)` alias also keeps
-  the type but drops `format: date-time` (FastAPI 0.162). The alias acts on validation only
+  the type but drops `format: date-time` (FastAPI 0.165). The alias acts on validation only
   (`model_construct()` skips it) and rejects naive datetimes: returning a model built from one is
   a `500`, and naive input is a `422` (`timezone_aware`).
 
@@ -212,12 +213,19 @@ class Event(BaseModel):
 - `Annotated[Item, Query()]` reads a model from the query string. From FastAPI 0.160, a model with
   `extra="forbid"` also rejects the other query parameters the same handler declares: with
   `page: int = 1` next to the model, `?limit=1&page=2` answers `422 extra_forbidden` at
-  `loc: ["query", "page"]` (`200` on 0.159). Put every query parameter of the handler on the model,
-  or leave the model at `extra="ignore"`.
+  `loc: ["query", "page"]` (`200` on 0.159; `422` on 0.160 to 0.165). Put every query parameter of
+  the handler on the model, or leave the model at `extra="ignore"`.
+- A `Header()` model with `extra="forbid"` rejects with `422 extra_forbidden` any request that
+  carries a header the model does not declare, and real clients always send some: `host`,
+  `connection`, `user-agent` and `accept` count as extra fields (FastAPI 0.143 and 0.165, real
+  uvicorn; a raw request with only the declared `Host` got `200`, adding `User-Agent`, `Accept` or
+  `Connection` got `422`, and curl got `422`). A `Cookie()` model with
+  `extra="forbid"` answers `422` as soon as the client sends any other cookie (0.159 to 0.165).
+  Leave header and cookie models at the default `extra="ignore"`.
 - A JSON body is parsed only when the request has a JSON content type (`application/json`, any
   `application/*+json`). With no `Content-Type`, `text/plain` or `text/json`, the request fails
   with `422` (`model_attributes_type`, "Input should be a valid dictionary or object to extract
-  fields from"), which looks like a validation problem of the payload (FastAPI 0.162).
+  fields from"), which looks like a validation problem of the payload (FastAPI 0.165).
 - JSON literals `NaN`, `Infinity` or `1e999` sent by a client for a field that rejects them (an
   `int`, a `str`) crash the `422` handler itself (the error's `input` is not JSON-serializable): the client gets `500`.
 
@@ -339,6 +347,7 @@ class Settings(BaseSettings):
 - Agent returns naive datetimes - serialized without offset.
 - Agent adds a second body model or a scalar parameter to a handler - the body contract changes, or the scalar becomes a query parameter.
 - Agent puts `extra="forbid"` on a `Query()` model and keeps another query parameter on the handler - from FastAPI 0.160 every request that sends that parameter is `422 extra_forbidden`.
+- Agent puts `extra="forbid"` on a `Header()` or `Cookie()` model - any undeclared header (real clients send `User-Agent`, `Accept`) or any unrelated cookie gets `422`.
 - Agent debugs a `422` "valid dictionary" error in the payload - the request lacks a JSON content type.
 - Agent sets `APP_ALLOWED_HOSTS=a,b` - lists are parsed as JSON.
 - Agent gives a required setting a placeholder default - a misspelled variable goes unnoticed.

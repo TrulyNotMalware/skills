@@ -1,6 +1,6 @@
 # Authentication, tokens, passwords, CORS
 
-Applies to FastAPI 0.162, Starlette 1.10, PyJWT 2.15, bcrypt 5.0. Security code fails in two
+Applies to FastAPI 0.165, Starlette 1.10, PyJWT 2.15, bcrypt 5.1. Security code fails in two
 ways: loudly at a version boundary (every login breaks after an upgrade), or silently by accepting
 what it should reject. Both kinds are listed.
 
@@ -34,7 +34,13 @@ class Principal(BaseModel):
 
 def issue_token(user_id: str, scopes: list[str], ttl: timedelta = timedelta(minutes=15)) -> str:
     now = datetime.now(UTC)
-    claims = {"sub": user_id, "scope": " ".join(scopes), "aud": AUDIENCE, "iat": now, "exp": now + ttl}
+    claims = {
+        "sub": user_id,
+        "scope": " ".join(scopes),
+        "aud": AUDIENCE,
+        "iat": now,
+        "exp": now + ttl,
+    }
     return jwt.encode(claims, SECRET, algorithm=ALGORITHM)
 
 
@@ -121,7 +127,8 @@ async def me(principal: CurrentPrincipal) -> Principal:
   `/openapi.json`, mounted sub-applications and raw Starlette routes stay open. An `HTTPBearer` or
   `OAuth2PasswordBearer` dependency on the app or on a router breaks every WebSocket route under it
   with a `500` on FastAPI 0.142 and 0.143 (no `Request` to inject); from 0.144 a handshake without
-  an `Authorization` header is rejected with `401` and one with the header connects (0.162).
+  an `Authorization` header is rejected with `401` and one with the header connects, whatever the
+  token (0.165; `websockets`, `websockets-sansio` and `wsproto`).
   Test an unauthenticated request per route
   ([testing](testing.md#what-to-test-through-the-client)).
 
@@ -139,16 +146,20 @@ def verify_password(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode(), hashed.encode())
 ```
 
-- **bcrypt 5.0 raises `ValueError` for passwords longer than 72 bytes**, in `checkpw` as well as
+- **bcrypt 5.0 and 5.1 raise `ValueError` for passwords longer than 72 bytes**, in `checkpw` as well as
   `hashpw`; bcrypt 4.x silently truncated (a 73-byte password verified against the hash of its
   first 72 bytes). After the upgrade, users whose passwords were hashed from over-long input can
   no longer log in unless `verify_password` truncates the same way. Bytes count, not characters.
-- **passlib 1.7.4 is broken with bcrypt 5.0**: `CryptContext(schemes=["bcrypt"]).hash("pw")`
+- **passlib 1.7.4 is broken with bcrypt 5**: `CryptContext(schemes=["bcrypt"]).hash("pw")`
   raises the 72-byte `ValueError` for any password, because passlib's backend self-test
   (`detect_wrap_bug`) hashes an over-long secret at load. Every hash and verify call fails.
-  passlib is unmaintained; call `bcrypt` (or `argon2-cffi`) directly.
-- Hashing is CPU-bound: `bcrypt` at the default cost took about 250 ms in one measurement (bcrypt
-  5.0.0, Apple silicon). In an `async def` handler that stalls every other request for that long;
+  `passlib` 1.9.5 (a maintained fork now published under the same name) works with bcrypt 5.1:
+  hash, verify, `needs_update` and `deprecated="auto"` work, and it verifies hashes made with
+  1.7.4 and bcrypt 4. Like bcrypt 5 it raises `ValueError` for passwords over 72 bytes, in verify
+  too, also against hashes made before the upgrade. Pin `passlib>=1.9.5`, or call `bcrypt` (or
+  `argon2-cffi`) directly.
+- Hashing is CPU-bound: `bcrypt` at the default cost (12) took about 165 ms per hash or check
+  (bcrypt 5.0.0 and 5.1.0, Apple silicon; slower CPUs take longer). In an `async def` handler that stalls every other request for that long;
   run it through `run_in_threadpool` or in a `def` handler
   ([fastapi-basics](fastapi-basics.md#def-and-async-def-handlers)).
 - Compare API keys and signatures with `secrets.compare_digest`, not `==`; it takes two `str`
@@ -192,12 +203,22 @@ app.add_middleware(
 
 - `TrustedHostMiddleware(allowed_hosts=[...])` rejects other `Host` headers with `400`; the match
   ignores `X-Forwarded-Host`, and `*.example.com` does not match `example.com`. It is
-  case-insensitive on Starlette 1.10 (`EXAMPLE.com` against `example.com` answers `200`) but
-  case-sensitive on 1.7 (`400`). Test clients send `testserver` by default
+  case-insensitive from Starlette 1.9 (`EXAMPLE.com` against `example.com` answers `200` on 1.9
+  and 1.10) but case-sensitive on 1.7 and 1.8 (`400`). Test clients send `testserver` by default
   ([testing](testing.md#choosing-a-client)).
 - `docs_url=None` alone leaves `/redoc` and `/openapi.json` public; use `openapi_url=None`
   ([fastapi-basics](fastapi-basics.md#routing)). The default `422` body echoes request input,
   including sibling secret fields ([web-errors](web-errors.md#validation-errors)).
+- Request bodies are unlimited unless the application sets `max_body_size` (FastAPI 0.164+, on
+  `FastAPI()`, `APIRouter()` or a route; `None` inherits, `0` allows only an empty body). Over the
+  limit the client gets `413`: plain text `Content Too Large` when the declared `Content-Length`
+  is too large, JSON `{"detail": "Content Too Large"}` when a chunked body runs over. The limit
+  acts when the body is read: with a body model the `413` comes before the dependencies run, but a
+  handler that never reads the body runs to completion, and its client still gets `413` when the
+  declared length is too large (`200` for a chunked body). A route or router limit does not cover
+  middleware that reads the body before routing: without an app limit a `BaseHTTPMiddleware`
+  calling `await request.body()` buffered 32 MiB before the route answered `413` (FastAPI 0.165,
+  uvicorn 0.55, h11 and httptools, asyncio and uvloop).
 - Client addresses and scheme behind a proxy come from `X-Forwarded-*`; uvicorn trusts them only
   from `--forwarded-allow-ips` (default `127.0.0.1,::1`). With the wrong setting
   `request.client.host` is the proxy and `request.url.scheme` is `http`: `url_for` builds
@@ -206,7 +227,7 @@ app.add_middleware(
 - Rate limiting keyed on `request.client.host` puts every client in one bucket when the proxy's
   forwarded headers are not trusted or not sent; with a correct `--forwarded-allow-ips` the
   clients are distinguished.
-- List every proxy hop in `--forwarded-allow-ips`; CIDR ranges work (uvicorn 0.54). uvicorn then
+- List every proxy hop in `--forwarded-allow-ips`; CIDR ranges work (uvicorn 0.54 and 0.55). uvicorn then
   takes the right-most `X-Forwarded-For` entry that is not trusted. With a CDN in front of a listed
   load balancer but not listed itself, `request.client.host` is the CDN's address for every client.
 - When the proxies' addresses cannot be listed (a managed load balancer), derive the client from
@@ -243,8 +264,8 @@ def client_ip(request: Request) -> str | None:
 ## Webhooks
 
 Applies to signed callbacks from a provider that retries until it gets a `2xx` (FastAPI 0.162,
-SQLAlchemy 2.1; measured with uvicorn 0.54 on SQLite and PostgreSQL 17; the PostgreSQL
-concurrency figures date from FastAPI 0.142 and were not run again).
+SQLAlchemy 2.1; measured with uvicorn 0.54 on SQLite; the PostgreSQL 17 figures with FastAPI 0.165,
+uvicorn 0.55 and asyncpg 0.32).
 
 ```python
 import hashlib
@@ -337,8 +358,9 @@ async def provider_webhook(
   They are the bytes the sender signed, also on a route that declares a body model;
   `model_dump_json()` of the parsed model differs (key order, spaces), so a signature over it never
   matches.
-- Cap the body before verifying it: nothing else limits it (uvicorn 0.54 read a 32 MiB unsigned
-  body in full before the `401`). A `Content-Length` check alone misses chunked requests: a 1 MiB
+- Cap the body before verifying it: without `max_body_size` (FastAPI 0.164+, see
+  [Other headers and hosts](#other-headers-and-hosts)) nothing limits it (uvicorn 0.54 and 0.55
+  read a 32 MiB unsigned body in full before the `401`). A `Content-Length` check alone misses chunked requests: a 1 MiB
   chunked body passed it and was read whole. The `request.stream()` loop above answered `413` for
   1 MiB with and without `Content-Length`.
 - Declare no body model on the route. With one, FastAPI validates before the handler runs: an
@@ -349,8 +371,8 @@ async def provider_webhook(
 - Insert the event id in the transaction that applies the effect, and commit before returning.
   When the effect fails, the id rolls back with it and the redelivery is processed. On PostgreSQL
   a concurrent redelivery blocks on the uncommitted id until the first transaction commits, then
-  answers `duplicate` (10 simultaneous deliveries: 1 processed, 9 duplicate, no `500`, on asyncio
-  and uvloop). Committing the id first and the effect afterwards loses the event: the effect
+  answers `duplicate` (10 simultaneous deliveries: 1 processed, 9 duplicate, no `500`, in 3 of 3
+  runs on asyncio and on uvloop). Committing the id first and the effect afterwards loses the event: the effect
   failed with `500`, the redelivery answered `duplicate`. A commit after a dependency's `yield`
   runs after the `200` is sent ([fastapi-basics](fastapi-basics.md#dependencies-with-yield)): a
   failing commit there (PostgreSQL, a `DEFERRABLE INITIALLY DEFERRED` unique violation at
@@ -377,7 +399,8 @@ calls). Python 3.14.0, httpx 0.28.
 - httpx pools connections by the URL's host, here the pinned IP. On a shared client a second
   hostname reused the TLS connection verified for the first name, and its own certificate was never
   checked. With `http2=True` that happened even with `max_keepalive_connections=0`, when the second
-  request was sent while the first was in flight (3 of 3 runs, hypercorn over HTTP/2). The snippet
+  request was sent while the first was in flight (4 of 4 runs each with httpx 0.29 and httpx2 2.17,
+  hypercorn over HTTP/2). The snippet
   therefore opens a client per call.
 - `client.get()` follows the client's redirect setting: a caller's client with
   `follow_redirects=True` went from the checked host to `http://[::1]/`. The snippet's own client
@@ -428,13 +451,14 @@ async def fetch_public(url: str) -> httpx.Response:
 - Agent puts an integer user id in `sub` - rejected by PyJWT 2.10+.
 - Agent adds `aud` to tokens and verifies without `audience=` - every token is rejected after the change.
 - Agent catches `jwt.ExpiredSignatureError` only - other invalid tokens are `500`.
-- Agent upgrades to bcrypt 5 with passlib in place - every hash and verify call raises.
+- Agent upgrades to bcrypt 5 with passlib 1.7.4 in place - every hash and verify call raises.
 - Agent accepts long passwords and hashes with bcrypt 5 - `ValueError` at 73 bytes.
 - Agent hashes passwords inside an `async def` handler - the process stalls per login.
 - Agent uses `HTTPBearer(auto_error=False)` and forgets the `None` case - anonymous access.
 - Agent puts auth in `APIRouter(dependencies=...)` and later adds a route on the app or another router - that route is open.
 - Agent puts `HTTPBearer` in `FastAPI(dependencies=...)` - docs and mounts stay open; WebSocket routes under it (also under a router with that dependency) break with `500` on FastAPI 0.142 and 0.143 and answer `401` without an `Authorization` header from 0.144.
 - Agent upgrades to bcrypt 5 - users with passwords over 72 bytes can no longer log in.
+- Agent sets `max_body_size` on a route and reads the body in middleware - the middleware buffers any size first; set the app-level limit too.
 - Agent treats `Security(dep, scopes=[...])` as enforcement - the dependency must compare scopes itself.
 - Agent sets `allow_origins=["*"]` with credentials - any origin gets credentialed access.
 - Agent sets `allow_origins` only - `POST` preflights fail with `400`.
