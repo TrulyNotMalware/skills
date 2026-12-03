@@ -30,7 +30,7 @@ Verified 2026-09-28. Version-bound statements in this skill and its references a
 
 | Component | Baseline | Notes |
 |---|---|---|
-| Spring Boot | 4.1.x | Spring Framework 7, Hibernate 7, Jackson 3, JUnit 6 |
+| Spring Boot | 4.1.x | Spring Framework 7, Hibernate 7, Jackson 3, JUnit 6. Statements tagged `(Boot 4.2)` were checked on 4.2.0 and describe what changes there; the rest has not been re-verified on 4.2 |
 | Kotlin | 2.2+ (Boot minimum), 2.4.x in use | BOM default 2.3.21; libraries must end up aligned with the Kotlin plugin (see gradle-build) |
 | Build | Gradle Kotlin DSL, multi-module | |
 | Tests | Kotest 6 + MockK, SpringMockK 5 | JUnit 6 platform underneath |

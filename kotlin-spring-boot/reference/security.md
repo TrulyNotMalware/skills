@@ -11,6 +11,7 @@ Contents: [Filter chain in Kotlin](#filter-chain-in-kotlin) ·
 [JWT resource server](#jwt-resource-server) ·
 [Authorization beyond URLs](#authorization-beyond-urls) ·
 [Custom request-signature filters (webhooks)](#custom-request-signature-filters-webhooks) ·
+[Client address behind a proxy](#client-address-behind-a-proxy) ·
 [Passwords and secrets](#passwords-and-secrets) · [Testing security](#testing-security) ·
 [Gotchas](#gotchas)
 
@@ -317,6 +318,51 @@ class CachedBodyRequest(request: HttpServletRequest, private val body: ByteArray
   Kotlin `@ExceptionHandler` that returns `Unit` answers 200 ([web-errors](web-errors.md#status-mapping)), and a deny-all catch-all chain without the
   error-dispatch rule turns every `sendError` status into 403 ([above](#filter-chain-in-kotlin)).
 
+## Client address behind a proxy
+
+Applies when code decides on `request.remoteAddr`: loopback-only or allowlisted endpoints, rate limits,
+audit records. Whether `remoteAddr` is the socket peer or the value of `X-Forwarded-For` / `Forwarded`
+is a server setting, and its default depends on where the application runs. This section covers the
+servlet stack with Boot's own auto-configuration and no `ForwardedHeaderFilter` bean of yours (Boot
+steps aside for one, and `none` does not remove it; from source). Requests were run on Jetty 12 with the default
+`X-Forwarded-*` naming; the table's factory column and everything about other servers is from bytecode.
+
+| `server.request.header.forwarded.strategy` (Boot 4.2) | Who sets `remoteAddr` | `forwardedRequestHeaders` on the server factory |
+|---|---|---|
+| unset (and the pre-4.2 key unset too), no cloud platform detected (from source; not run) | nobody: it stays the socket peer | `null` |
+| unset (and the pre-4.2 key unset too), cloud platform detected (run on Kubernetes) | the web server, from the header | set |
+| `web-server` | the web server, from the header | set |
+| `framework` | Spring's `ForwardedHeaderFilter`, registered at `HIGHEST_PRECEDENCE`, from the header family that `server.request.header.forwarded.naming` selects (default `X-Forwarded-*`); it also removes the forwarded headers | `null` |
+| `none` | nobody: it stays the socket peer | `null` |
+
+- **Pin `none` when an address check must see the socket peer.** With the key unset, the same build
+  ignores the header on a laptop and trusts it on Kubernetes, where any caller that reaches the pod can
+  then claim to be `127.0.0.1`. With header handling on, `remoteAddr` is the claimed client address, never
+  the proxy's, so it cannot prove the request came through the proxy. When a trusted proxy does sit in
+  front, let only the proxy reach the application (network policy, listener binding) and have it
+  overwrite the forwarded headers it receives; then the client address is usable.
+- **`framework` defeats a filter that rejects requests carrying a forwarded header.** The header is
+  gone and `remoteAddr` already holds its value when a filter ordered after `HIGHEST_PRECEDENCE` runs.
+  Measured on Jetty 12 with a loopback-only filter that also rejects `X-Forwarded-For`: under `none` and
+  `web-server` a loopback request with `X-Forwarded-For: 127.0.0.1` was rejected by the header check;
+  under `framework` it passed the address gate.
+- **(Boot 4.2) The key was renamed.** `server.forward-headers-strategy` (`native`, `framework`, `none`)
+  is deprecated for `server.request.header.forwarded.strategy` (`web-server`, `framework`, `none`).
+  The old key alone still works as a fallback (from source; not run). Setting both stops startup ("The following configuration
+  properties are mutually exclusive"), and an environment variable `SERVER_FORWARD_HEADERS_STRATEGY` left
+  in a deployment counts as the old key. Move the key everywhere in one change: YAML, manifests, launch
+  scripts.
+- **A test that asserts the factory has no forwarded-header handling cannot tell `none` from
+  `framework`.** Both leave `forwardedRequestHeaders` `null`. Bind `ServerProperties` from the shipped
+  YAML and assert `request.header.forwarded.strategy` is `ForwardedHeaderStrategy.NONE`
+  (`org.springframework.boot.web.server.autoconfigure`), and keep a control case that shows the header
+  winning with the key absent and `spring.main.cloud-platform=kubernetes`.
+- **(Boot 4.2) A server factory built by hand in a test needs `ServletWebServerFactoryCustomizer` for
+  this setting.** In 4.1 the server-specific customizer applied it (`JettyWebServerFactoryCustomizer`;
+  run on Jetty only); in 4.2 the servlet customizer does. A harness that applies only the
+  server-specific one never turns header handling on, so its "stays off" assertions pass whatever the
+  configuration says. The control case above is what catches it.
+
 ## Passwords and secrets
 
 - Use `PasswordEncoderFactories.createDelegatingPasswordEncoder()` (bcrypt by default, upgradable) for
@@ -374,6 +420,9 @@ mockMvc.get("/api/orders/1") {
 - Agent builds a JWT decoder from the token's own `iss` - allowlist issuers.
 - Agent uses `fromTrustedIssuers` with a JWK-set-only issuer - every token repeats discovery and ends in `IllegalArgumentException` (401 with a bare challenge, or 500 when `/error` is permitted); pass your own lookup to the constructor.
 - Agent annotates a security filter with `@Component` and also adds it to the chain - registered twice (plain `Filter` runs twice; `OncePerRequestFilter` may run at the wrong position).
+- Agent gates an endpoint on `request.remoteAddr` and leaves the forwarded-header strategy unset - on Kubernetes the address comes from `X-Forwarded-For`; pin `none`, or let only the proxy reach the application.
+- Agent adds the Boot 4.2 forwarded-strategy key while `server.forward-headers-strategy` stays in YAML or in an environment variable - startup fails on mutually exclusive properties; replace, do not add.
+- Agent asserts only that the server factory has no forwarded-header handling - `framework` passes that too; assert the bound strategy.
 - Agent tests only the happy path with `jwt()` - add 401/403 cases and test the decoder separately.
 
 ## Official sources
