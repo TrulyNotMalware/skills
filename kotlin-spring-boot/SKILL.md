@@ -1,17 +1,17 @@
 ---
 name: kotlin-spring-boot
 description: >
-  Conventions and pitfalls for Kotlin + Spring Boot 4 backends (Gradle Kotlin DSL, JPA/Hibernate 7,
-  Kotest). Use when writing, reviewing, refactoring, or debugging Kotlin code in a Spring
-  Boot project: beans, DI, conditional beans, @ConfigurationProperties, Jackson, JPA entities,
-  repositories and fetch joins, @Transactional, optimistic locking, retries, REST controllers,
-  WebFlux and Spring Cloud Gateway filters, validation and ProblemDetail, @Scheduled jobs, @Async
-  executors and virtual threads, coroutines, Spring Security and webhook signature filters,
-  RestClient and streaming HTTP clients, Spring Modulith, Kafka, outbox, Debezium CDC, Actuator,
-  metrics, tracing, graceful shutdown, tests (Kotest, MockK, @WebMvcTest, @DataJpaTest,
-  Testcontainers), Gradle builds, compiler plugins. Also use when a Spring feature silently does
-  nothing in Kotlin (transaction not rolling back, validation ignored, default argument ignored,
-  proxy not applied, jobs not running in parallel). Not for Android or Kotlin Multiplatform.
+  Conventions and pitfalls for Kotlin + Spring Boot 4 backends (Gradle Kotlin DSL, JPA/Hibernate
+  7, Kotest). Use when writing, reviewing, refactoring, or debugging Kotlin code in a Spring Boot
+  project: DI, conditional beans, @ConfigurationProperties, Jackson, JPA entities, repositories,
+  fetch joins, @Transactional, optimistic locking, retries, @Cacheable, Redis cache, REST
+  controllers, WebFlux and Spring Cloud Gateway filters, validation and ProblemDetail, @Scheduled
+  jobs, @Async executors and virtual threads, coroutines, Spring Security and webhook signature
+  filters, RestClient and streaming HTTP clients, Spring Modulith, Kafka, outbox, Debezium,
+  Actuator, metrics, tracing, graceful shutdown, tests (Kotest, MockK, @WebMvcTest, @DataJpaTest,
+  Testcontainers), Gradle, compiler plugins. Also use when a Spring feature silently does nothing
+  in Kotlin (transaction not rolling back, validation ignored, default argument ignored, proxy not
+  applied, jobs not running in parallel). Not for Android or Kotlin Multiplatform.
 ---
 
 # Kotlin + Spring Boot
@@ -104,20 +104,21 @@ mechanism, the concrete reason, the minimal fix, and how you verified it. Do not
 
 | Task touches... | Read |
 |---|---|
-| Gradle plugins, compiler flags, bean injection, `@Bean` and conditional registration, `@ConfigurationProperties`, `@Value`, Jackson, logging, Spring Kotlin extensions | [reference/kotlin-spring-basics.md](reference/kotlin-spring-basics.md) |
+| Gradle plugins, compiler flags, bean injection, `@Bean` and conditional registration, `@ConfigurationProperties`, `@Value`, Jackson (Jackson 3 defaults, `use-jackson2-defaults`), logging, Spring Kotlin extensions | [reference/kotlin-spring-basics.md](reference/kotlin-spring-basics.md) |
 | `@Entity`, `@Embeddable`, repositories, queries, N+1 and fetch joins, pagination, batch writes, `@Version`, a domain model separate from entities, schema changes | [reference/jpa-entities.md](reference/jpa-entities.md) |
 | `@Transactional`, rollback, propagation, optimistic-lock retry, after-commit events, `@Retryable` | [reference/transactions.md](reference/transactions.md) |
+| Spring Cache (`@Cacheable`/`@CacheEvict`/`@CachePut`), Redis cache serialization of Kotlin types, TTL, cache writes inside transactions | [reference/caching.md](reference/caching.md) |
 | REST controllers, request validation, error responses (ProblemDetail), idempotent POST, pagination, API versioning | [reference/web-errors.md](reference/web-errors.md) |
 | Choosing coroutines vs virtual threads, `suspend` controllers/schedulers, structured concurrency, cancellation, dispatchers, context propagation, `Flow` | [reference/coroutines.md](reference/coroutines.md) |
-| Gradle multi-module structure, BOM import and version overrides, `api`/`implementation`, exclusions, compiler options, build verification | [reference/gradle-build.md](reference/gradle-build.md) |
+| Gradle multi-module structure, BOM import and version overrides, `api`/`implementation`, exclusions, Boot 4 starters vs bare libraries (Flyway, Liquibase), compiler options, build verification | [reference/gradle-build.md](reference/gradle-build.md) |
 | Profiles and config sources, Actuator health/probes, Micrometer metrics, observations/tracing, logging, graceful shutdown | [reference/config-observability.md](reference/config-observability.md) |
-| Calling other services: `RestClient`, HTTP interface clients (`@ImportHttpServices`), `WebClient`, timeouts, retries, errors in 2xx bodies, consuming streams (SSE/NDJSON), client tests | [reference/http-clients.md](reference/http-clients.md) |
+| Calling other services: `RestClient`, HTTP interface clients (`@ImportHttpServices`), `WebClient`, transports, timeouts, retries (including Apache HttpClient's own resend of 429/503), errors in 2xx bodies, consuming streams (SSE/NDJSON), client tests | [reference/http-clients.md](reference/http-clients.md) |
 | WebFlux `WebFilter`s, Spring Cloud Gateway global/route filters and their order, `mono { }` filters, gateway defaults (property prefix, circuit-breaker timeout, forwarded headers), raw vs decoded paths, CORS on 401, reactive CSRF and JWT (multi-issuer, validators, JWK fetch), tests through the real gateway chain | [reference/webflux-gateway.md](reference/webflux-gateway.md) |
 | Spring Security filter chains (Kotlin DSL), JWT resource server, authorities mapping, method security, webhook signature filters and responses, security tests | [reference/security.md](reference/security.md) |
 | Spring Modulith: module packages in Kotlin (`@PackageInfo`), `verify()`, `@ApplicationModuleListener`, event publication registry, `@Externalized` events to Kafka | [reference/modulith.md](reference/modulith.md) |
 | Kafka producers/consumers, `@KafkaListener`, error handlers and DLT, transactional outbox, Debezium CDC relays | [reference/messaging-outbox.md](reference/messaging-outbox.md) |
 | `@Scheduled` jobs, `@Async` and executor beans, scheduler/executor changes under virtual threads, jobs on several instances | [reference/scheduling-executors.md](reference/scheduling-executors.md) |
-| Writing or fixing tests: Kotest specs, MockK/`@MockkBean`, `@WebMvcTest`, `@DataJpaTest`, Testcontainers, time/concurrency in tests | [reference/testing.md](reference/testing.md) |
+| Writing or fixing tests: Kotest specs, MockK/`@MockkBean`, `@WebMvcTest`, `@DataJpaTest`, Testcontainers, time/concurrency in tests, Kafka test consumers, cached-context pausing | [reference/testing.md](reference/testing.md) |
 
 ## Gotchas
 
@@ -158,10 +159,22 @@ These are the Kotlin-specific failures that compile fine and pass unit tests.
 - In a WebFlux/gateway filter, agent subscribes to `chain.filter(...)` twice (`switchIfEmpty`, a `catch`
   fallback) or wraps it in a pre-check's `withTimeout` - the remaining filters run twice, and slow
   backends get a 500 or an empty 200 ([webflux-gateway](reference/webflux-gateway.md)).
+- Agent puts Apache HttpClient 5 on the classpath (directly or through a test library such as
+  `wiremock-spring-boot`) of an app that POSTs through `RestClient` - Apache resends a request
+  answered with 429 or 503 once, POST included, and a "503, then 200" retry test passes without
+  `@Retryable` ([http-clients](reference/http-clients.md#always-start-from-the-boot-configured-builder)).
 - Agent lets an `Error` out of a `@KafkaListener`, or retries with `includes(Exception::class.java)` and
   expects an `Error` to stop the retry - the consumer stops without reaching the error handler, and the
   retry policy matches the cause chain ([messaging-outbox](reference/messaging-outbox.md),
   [transactions](reference/transactions.md#optimistic-locking-and-retry)).
+- Agent caches a Kotlin `data class` in Boot's default Redis cache, or switches to a JSON serializer
+  without default typing and the Kotlin module - JDK serialization throws on every call while tests on
+  the in-memory cache pass, and untyped JSON returns a `LinkedHashMap` that fails on the second call
+  ([caching](reference/caching.md#json-values-for-kotlin-types)).
+- Agent evicts or puts a cache entry through another bean from inside a `@Transactional` method -
+  Boot's Redis cache applies it before the commit and keeps it on rollback, so an uncommitted value
+  stays cached; add `transactionAware()`
+  ([caching](reference/caching.md#cache-writes-and-transactions)).
 
 ## Maintaining this skill
 
@@ -169,5 +182,5 @@ When bumping the target versions: update the table above, then grep this directo
 (`Boot 4`, `Framework 7`, `Hibernate 7`, `Jackson 3`, `Kotlin 2.`, `2.4.21`, `2.5.0`, `Gradle 9`, `KGP`,
 `Spring Cloud 2026`, `Gateway Server WebFlux`, `Security 7.`, `kotlinx-coroutines 1.`, `Modulith 2`,
 `Spring Kafka 4`, `spring-kafka 4`, `kafka-clients 4`, `Spring Data JPA 4`, `Testcontainers 2`,
-`Kotest 6`) and re-verify each tagged statement against the
-official docs and by running it.
+`Kotest 6`, `MockK 1.`, `SpringMockK`, `httpclient5`, `wiremock-spring-boot`, `jackson-databind 3`, `Data Redis 4`, `Lettuce`) and re-verify each
+tagged statement against the official docs and by running it.

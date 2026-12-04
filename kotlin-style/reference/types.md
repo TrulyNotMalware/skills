@@ -71,6 +71,16 @@ lets you treat it as nullable or non-null, and checks nothing until you choose.
   Java code calls.
 - **Default arguments do not exist for Java callers.** Java must pass every argument unless the
   function has `@JvmOverloads`, which generates the shorter overloads.
+- **A function reference passed to a Java interface gets a new wrapper per call site** (a bound
+  reference such as `::onEvent` inside a class, per evaluation), and the wrappers are not equal.
+  `bus.add(::onEvent)` followed by `bus.remove(::onEvent)` removes nothing when the parameter is a
+  Java interface: the two wrappers are not equal. The same holds for a top-level function reference
+  and for a `(String) -> Unit` value kept in a `val` and passed twice. Keep the converted object
+  instead (`val listener = Listener(::onEvent)`) and pass it to both calls. A Kotlin `fun interface`
+  parameter behaves differently: its wrappers of the same function reference compare equal, and the
+  same pair of calls removes the listener. Measured on Kotlin 2.5.0 (JVM 21) with the default
+  `invokedynamic` conversions and with `-Xsam-conversions=class`. The compiler does not warn
+  (detekt not run).
 - **`internal` is public on the JVM.** Member functions and properties get mangled names
   (`process$moduleName`) but stay `public`; top-level `internal` functions are not mangled at all.
   Java code in another module can call them. Do not rely on `internal` as an access barrier
@@ -136,6 +146,7 @@ data class Line(val sku: String, val quantity: Int, val unitCents: Long)
 - Agent casts to `List<String>` - the cast cannot check elements; the failure comes later or never.
 - Agent throws a checked Java exception from Kotlin that Java code calls - Java cannot catch it by type without `@Throws`.
 - Agent treats `internal` as hidden from Java - it is public in bytecode.
+- Agent unregisters a Java listener with the same function reference (`remove(::onEvent)`) - the two conversions to a Java interface give unequal wrappers, so nothing is removed; keep the converted listener in a `val`.
 
 ## Official sources
 

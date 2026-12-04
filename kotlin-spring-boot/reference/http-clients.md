@@ -85,6 +85,53 @@ spring:
   `HttpComponentsClientHttpRequestFactory`; neither → `JdkClientHttpRequestFactory`).
   Pin it with `spring.http.clients.imperative.factory` (`http-components`, `jetty`, `reactor`, `jdk`,
   `simple`) and re-check after dependency changes.
+- **Apache HttpClient 5 resends a 429 or 503 once on its own.** When the transport is
+  `http-components` (detected or pinned), Boot 4.2 keeps Apache's default retry strategy: the request
+  goes out a second time after `Retry-After` or 1 s, for POST and PUT as well as GET, whenever the body
+  is repeatable (JSON objects, `String`, `ByteArray` and no body all were; a streaming
+  `body { out -> ... }` lambda was not). 500 and 502 were sent once, and the `jdk` and `simple`
+  transports never resent (Boot 4.2.0, httpclient5 5.6.5, hits counted on a local server). The wait
+  ignores the read timeout: `Retry-After: 6` with `read-timeout: 1s` blocked the caller 6 s. So a
+  POST that saw a 503 may have run twice upstream, and a `@Retryable(maxRetries = 2)` on 503 sends 6
+  requests, not 3. A test library can bring Apache in for tests only (`wiremock-spring-boot` 4.4.3
+  put `httpclient5` on the test classpath, so tests ran on `http-components` and the application on
+  `jdk`). Turn it off with a customizer (applied whether Apache was detected or pinned):
+
+```kotlin
+@Configuration
+class ApacheClientConfig {
+    @Bean
+    fun noApacheRetries() = ClientHttpRequestFactoryBuilderCustomizer<HttpComponentsClientHttpRequestFactoryBuilder> { builder ->
+        builder.withHttpClientCustomizer { it.disableAutomaticRetries() }
+    }
+}
+```
+
+  (`ClientHttpRequestFactoryBuilderCustomizer` is in `org.springframework.boot.http.client.autoconfigure`,
+  the builder in `org.springframework.boot.http.client`.)
+  `disableAutomaticRetries()` removes Apache's I/O retry too: a GET on a pooled connection that
+  the server had closed failed with `NoHttpResponseException` instead of being resent (through
+  `RestClient` on Boot 4.2.0: `ResourceAccessException`; default client: 200 after one resend;
+  httpclient5 5.6.5). To drop only the 429/503 resend, keep the retry executor and refuse
+  status-code retries; with this bean a POST answered 503 was sent once and that GET was still
+  resent:
+
+```kotlin
+@Configuration
+class ApacheStatusRetryConfig {
+    @Bean
+    fun noApacheStatusRetries() = ClientHttpRequestFactoryBuilderCustomizer<HttpComponentsClientHttpRequestFactoryBuilder> { builder ->
+        builder.withHttpClientCustomizer {
+            it.setRetryStrategy(object : DefaultHttpRequestRetryStrategy() {
+                override fun retryRequest(response: HttpResponse, execCount: Int, context: HttpContext) = false
+            })
+        }
+    }
+}
+```
+
+  (`DefaultHttpRequestRetryStrategy` is in `org.apache.hc.client5.http.impl`, `HttpResponse` in
+  `org.apache.hc.core5.http`, `HttpContext` in `org.apache.hc.core5.http.protocol`.)
 - Redirects: decide per API (`spring.http.clients.redirects` = `follow-when-possible` (default),
   `follow`, or `dont-follow`; per group under `spring.http.serviceclient.<group>.redirects`). With
   `dont-follow` the 3xx response is returned to the caller (not an error). For authenticated calls, `dont-follow` avoids sending
@@ -196,9 +243,10 @@ class PricingGateway(private val pricingRestClient: RestClient) {
 
   Needs `@EnableResilientMethods`; `maxRetries` counts retries after the first call
   ([transactions](transactions.md#optimistic-locking-and-retry)).
-- **Know who else retries.** An SDK, a gateway, a service mesh, or a message redelivery may already
-  retry the same call. Stacked retries multiply load (3 × 3 × 3). Check the SDK's behavior before
-  adding your own. Some SDKs retry 429 for you, others only report it.
+- **Know who else retries.** An SDK, a gateway, a service mesh, a message redelivery, or the
+  transport itself (Apache HttpClient on 429/503, above) may already retry the same call. Stacked
+  retries multiply load (3 × 3 × 3). Check the SDK's behavior before adding your own. Some SDKs retry
+  429 for you, others only report it.
 - `429 Too Many Requests` and `503` often carry `Retry-After`, either as seconds or as an HTTP date.
   Parse both, fall back to your own back-off for invalid values, and honor it instead of a fixed delay
   (the `@Retryable` example above does not). Still bound the total: a maximum number of attempts or an
@@ -276,6 +324,10 @@ class PricingGateway(private val pricingRestClient: RestClient) {
   or WireMock) that delays or drops the response. `MockRestServiceServer` does not exercise the
   request factory or timeouts.
 - Test the error mapping: 404, 409, 500, an empty body, a malformed body, and a timeout.
+- A retry test that scripts "503, then 200" and asserts success proves nothing on the Apache
+  transport: Apache absorbs the first 503, so the test passes with `@Retryable` removed (measured:
+  1 `@Retryable` attempt, 2 server hits). Assert the number of attempts or server hits, and run the
+  test on the transport production uses.
 
 ## Gotchas
 
@@ -288,6 +340,8 @@ class PricingGateway(private val pricingRestClient: RestClient) {
 - Agent adds retries on top of an SDK or gateway that already retries - load multiplies.
 - Agent ignores `Retry-After` on 429/503 - use the server's hint (seconds or HTTP date), with an overall bound.
 - Agent adds a dependency that brings Apache HttpClient or Reactor Netty - every `RestClient` switches transport; pin `spring.http.clients.imperative.factory`.
+- Agent POSTs through `RestClient` with `httpclient5` on the classpath (directly or through a test library such as `wiremock-spring-boot`) - a 429 or 503 is resent once by Apache, even for POST; refuse status-code retries (or disable automatic retries) with a `ClientHttpRequestFactoryBuilderCustomizer`, or pin another transport.
+- Agent tests `@Retryable` against a "503, then 200" stub - on the Apache transport the first 503 never reaches `@Retryable`, and the test passes without it; assert the attempt count.
 - Agent writes an `onStatus` handler that reads the body, logs, and returns - on Framework 7.1 `body<T>()` then returns `null` for the error response with no exception (with `bufferContent` on, the error body itself comes back as a `String`); throw a meaningful exception.
 - Agent adds new `RestTemplate` code - deprecated for removal since Framework 7.1; use `RestClient`.
 - Agent logs request headers including `Authorization` - redact.
