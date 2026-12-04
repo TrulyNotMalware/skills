@@ -1,11 +1,11 @@
 # Types, nullability and Java interop
 
-Applies to Kotlin 2.4.10 on JVM 21. Each pitfall names what reports it: a compiler diagnostic, a
-detekt rule, or **nothing**. ktlint 1.8 reports none of them; it checks formatting. detekt rules
-marked "type resolution" fire only when detekt resolves types, which for Kotlin 2.4 code means
-detekt 2.0 with `--analysis-mode full`. detekt 1.23.8 runs without an error but cannot read Kotlin
-2.4 metadata, so calls into the standard library stay unresolved and those findings go missing.
-"Opt-in" marks a detekt rule that is inactive in the default configuration.
+Applies to Kotlin 2.5.0 on JVM 21 (runtime results also on JVM 25). Each pitfall names what reports
+it: a compiler diagnostic, a detekt rule, or **nothing**. ktlint 1.8 reports none of them; it checks
+formatting. detekt rules marked "type resolution" fire only when detekt resolves types, which for
+Kotlin 2.5 code means detekt 2.0 with `--analysis-mode full`. detekt 1.23.8 runs without an error
+but cannot read Kotlin 2.5 metadata, so calls into the standard library stay unresolved and those
+findings go missing. "Opt-in" marks a detekt rule that is inactive in the default configuration.
 
 Contents: [Non-null by default](#non-null-by-default) ·
 [Java values and platform types](#java-values-and-platform-types) ·
@@ -61,8 +61,8 @@ lets you treat it as nullable or non-null, and checks nothing until you choose.
   null check anywhere. Declare the return type. detekt `HasPlatformType` (default, type
   resolution).
 - **JSpecify annotations remove the guesswork.** For a Java class annotated `@NullMarked`, Kotlin
-  2.4 reads `@Nullable String` as `String?` and reports misuse as a compile **error** by default,
-  and reads an unannotated `String` as non-null. Libraries that ship JSpecify annotations (Spring
+  2.5 reads `@Nullable String` as `String?` and reports misuse as a compile **error** by default
+  (`UNSAFE_CALL`), and reads an unannotated `String` as non-null. Libraries that ship JSpecify annotations (Spring
   Framework 7 does) therefore give typed nullability; unannotated libraries still give platform
   types.
 - **Kotlin has no checked exceptions, Java does.** A Kotlin function that throws `IOException`

@@ -1,10 +1,11 @@
 # Configuration and observability
 
 Profiles and externalized configuration, Actuator health, Micrometer metrics and observations,
-tracing, logs, and graceful shutdown on Boot 4.1. Typed property binding (`@ConfigurationProperties`, placeholders,
+tracing, logs, and graceful shutdown on Boot 4.2. Typed property binding (`@ConfigurationProperties`, placeholders,
 secrets in `toString()`) is in [kotlin-spring-basics](kotlin-spring-basics.md#configuration-properties).
-Database migrations are out of scope here. Property names and defaults below were read from the Boot
-4.1.1 configuration metadata on 2026-09-29.
+Database migrations are out of scope here. Property names and defaults below were re-read from the
+Boot 4.2.0 configuration metadata. The shutdown timing observations (marked 4.1.1) were not re-run on
+4.2.
 
 Contents: [Configuration sources and profiles](#configuration-sources-and-profiles) ·
 [Actuator and health](#actuator-and-health) · [Metrics (Micrometer)](#metrics-micrometer) ·
@@ -22,8 +23,10 @@ Contents: [Configuration sources and profiles](#configuration-sources-and-profil
   ([kotlin-spring-basics](kotlin-spring-basics.md#configuration-properties)).
 - Activate profiles from outside (`SPRING_PROFILES_ACTIVE=prod`). Setting `spring.profiles.active` inside
   `application-<profile>.yaml` fails startup (`InvalidConfigDataPropertyException`); inside an
-  `on-profile` document of an imported file it is **not** rejected and silently overrides the active
-  profiles, which is worse.
+  `on-profile` document of an imported file it is **not** rejected, which is worse. Measured on Boot
+  4.2.0: when `application.yaml` itself activated `imp`, an imported file's `on-profile: imp` document
+  with `spring.profiles.active: sneaky` silently replaced the active profiles with `[sneaky]`; with
+  `imp` activated from the command line or a system property, the active profiles stayed `[imp]`.
 - Profile groups (`spring.profiles.group.prod: prod-db, prod-kafka`) must be declared in the base
   (non-profile-specific) configuration. Declaring a group does not activate it; activating `prod`
   activates its members.
@@ -46,7 +49,7 @@ management:
         include: health, info, prometheus   # default: health only; prometheus needs micrometer-registry-prometheus
   endpoint:
     health:
-      show-details: never  # liveness/readiness probe groups are on by default in Boot 4.1
+      show-details: never  # liveness/readiness probe groups are on by default in Boot 4.2
 ```
 
 - Expose only what is needed. `heapdump` and `threaddump` leak memory contents and internals,
@@ -57,7 +60,8 @@ management:
   off** (on WebFlux the same applies to a `SecurityWebFilterChain`, not run). Without a custom
   chain, Boot permits `/actuator/health` and secures the rest; with one, the actuator paths fall
   under your rules (for example `anyRequest().authenticated()` turns `/actuator/health` into 401 and
-  breaks probes). Secure `/actuator/**` explicitly and permit the probe paths the platform calls.
+  breaks probes; both measured on Boot 4.2.0). Secure `/actuator/**` explicitly and permit the probe
+  paths the platform calls.
 - A separate management port (`management.server.port`) is network separation only if the network
   enforces it; it adds no authentication by itself.
 - **Liveness vs readiness:** liveness answers "should this process be restarted?", readiness answers
@@ -75,18 +79,23 @@ management:
 - With a separate management port, the probe can succeed while the application port is broken. Set
   `management.endpoint.health.probes.add-additional-paths=true` to also expose `/livez` and `/readyz`
   on the main port, and permit them in the security chain.
-- `/actuator/health/liveness` and `/readiness` exist by default in Boot 4.1
+- `/actuator/health/liveness` and `/readiness` exist by default in Boot 4.2
   (`management.endpoint.health.probes.enabled` defaults to `true`).
 - Custom `HealthIndicator` beans (`org.springframework.boot.health.contributor` in Boot 4, module
   `spring-boot-health`) join the default `health` group. Assign them to a probe group deliberately
   (`management.endpoint.health.group.readiness.include=readinessState,db`).
 - Groups have their own `show-details`/`show-components` settings; the global ones are not inherited
-  by the liveness/readiness groups.
+  by the liveness/readiness groups. On Boot 4.2.0, setting them on the `readiness` or `liveness` group
+  keeps its default member (`readinessState`/`livenessState`) (measured). The 4.2 release notes say
+  that before 4.2 any property other than `include`/`exclude` on those groups dropped their default
+  members (not run on 4.1): after setting one on 4.1, check the group's components.
 - Health checks run on every probe. Keep them cheap and bounded: set real timeouts on the dependency
   calls inside the indicator. `management.endpoint.health.logging.slow-indicator-threshold` (default
   10s) only **logs** slow indicators; it does not time them out. `management.endpoint.health.cache.time-to-live`
   caches the top-level `/actuator/health` operation, but not the probe-group paths
-  (`/health/liveness`, `/health/readiness`); cache expensive results inside the indicator if needed.
+  (`/health/liveness`, `/health/readiness`): with a 30 s TTL, two top-level requests ran an indicator
+  once and two `/readiness` requests ran it twice more (4.2.0, measured). Cache expensive results
+  inside the indicator if needed.
 
 ## Metrics (Micrometer)
 
@@ -108,7 +117,7 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
 - A `Gauge` holds a **weak reference** to its state object. If nothing else references the object,
   it is garbage-collected and the gauge reports `NaN`. Keep the state in a bean field or register
   with a function that reads from a long-lived bean, as above.
-- `@Timed`, `@Counted`, and `@Observed` need their aspects. In Boot 4.1 enable annotation support with
+- `@Timed`, `@Counted`, and `@Observed` need their aspects. In Boot 4.2 enable annotation support with
   `management.observations.annotations.enabled=true` (default `false`) and add
   `spring-boot-starter-aspectj` (Boot 4's AOP starter). Without both the annotations do nothing,
   silently.
@@ -120,6 +129,13 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
   both under one name).
 - Name meters with dots (`outbox.sent`); the registry converts to the backend's convention
   (`outbox_sent_total` in Prometheus).
+- **(Boot 4.2) Active-request meters are gone by default.** The auto-configured observation handler
+  no longer creates a `LongTaskTimer` per active observation, so `http.server.requests.active` (and,
+  per the release notes, every other observation's `.active` meter) disappears on upgrade without an
+  error. Measured on 4.2.0: only
+  `http.server.requests` was registered; with
+  `management.metrics.observations.include-active-long-task-timer=true` the `.active` meter was back.
+  Check dashboards and alerts that read `*_active_*` series.
 
 ## Observations and tracing
 
@@ -129,17 +145,23 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
   below), and `RestClient`/`WebClient` **built from the Boot-configured builders** that you inject
   (`RestClient.Builder` from `spring-boot-starter-restclient`, `WebClient.Builder`). A client created
   with `RestClient.create()` has no observation registry: no `http.client.requests` metric and no
-  `traceparent` header to the next service (verified on 4.1.1).
+  `traceparent` header to the next service (verified on 4.1.1 and 4.2.0).
 - JDBC is **not** observed automatically (neither `JdbcClient` nor JPA queries); add datasource
   instrumentation (for example Datasource Micrometer) if you need query spans.
 - Instrument your own boundaries with `Observation.createNotStarted(...).observe { }` or `@Observed`.
 - Tracing in Boot 4: `spring-boot-starter-opentelemetry` (Micrometer Tracing with the OpenTelemetry
   bridge). Export endpoint: `management.opentelemetry.tracing.export.otlp.endpoint`. Boot 3's
   `management.otlp.tracing.endpoint` still appears in the metadata as deprecated (error level) but
-  binds to nothing: setting it neither fails startup nor exports anything.
+  binds to nothing: setting it neither fails startup nor creates a span exporter (4.2.0, measured).
 - OTLP **metrics** are separate from OTLP traces: they need `micrometer-registry-otlp` and
   `management.otlp.metrics.export.url` (for example `http://collector:4318/v1/metrics`). Setting the
-  tracing endpoint does not export metrics.
+  tracing endpoint does not move the metrics: with only it set, the metrics registry still pushed to
+  its default `http://localhost:4318/v1/metrics` (4.2.0, measured).
+- **(Boot 4.2)** `management.opentelemetry.otlp.endpoint` is a shared base for both. With
+  `http://collector:4318`, the span exporter used `http://collector:4318/v1/traces` and the metrics
+  registry `http://collector:4318/v1/metrics` (measured). A signal-specific property wins when it is set
+  (from the release notes). Prefer the shared key in new configuration, and when you add it, remove the
+  per-signal keys that would otherwise keep pointing elsewhere.
 - **Sampling defaults to 10%** (`management.tracing.sampling.probability=0.1`). In development or low
   traffic, set it to `1.0` or traces "randomly" go missing.
 - Propagation: W3C `traceparent` is produced; W3C and B3 are accepted by default. Check what the
@@ -163,7 +185,9 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
 - Structured logs are built in: `logging.structured.format.console=ecs` (or `logstash`, `gelf`). Do
   not add a Logstash encoder dependency to get JSON logs.
 - With tracing on the classpath, Boot adds `traceId`/`spanId` to MDC and the default log pattern
-  (`logging.pattern.correlation`). Structured formats include MDC entries.
+  (`logging.pattern.correlation`). Structured formats include MDC entries. Boot 4.2 makes the keys
+  configurable (`management.tracing.mdc.trace-id-key`/`span-id-key`, defaults `traceId`/`spanId`); a
+  log pipeline that parses fixed key names must change with them.
 - Log with lambdas (`log.info { "sent $id" }`) so messages are built only when enabled.
 - **Log injection:** values from requests (headers, command names, user input) can contain newlines or
   control characters that forge log lines. Sanitize them before logging (replace `\p{Cntrl}`), or rely
@@ -179,11 +203,12 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
 
 ## Graceful shutdown
 
-- Boot 4.1 defaults (metadata): `server.shutdown=graceful` and
+- Boot 4.2 defaults (metadata, unchanged from 4.1): `server.shutdown=graceful` and
   `spring.lifecycle.timeout-per-shutdown-phase=30s`. On SIGTERM the lifecycle processor stops phases from
   highest to lowest, each up to the phase timeout. Kafka listener containers (`Integer.MAX_VALUE - 100`)
   stop before the web server drain (`Integer.MAX_VALUE - 1024`), where the server stops taking new requests
-  and waits for active ones; the scheduler and `@Async` executors (`Integer.MAX_VALUE / 2`) stop after it.
+  and waits for active ones; the scheduler and `@Async` executors (`Integer.MAX_VALUE / 2`) stop after it
+  (phase values read from the Boot 4.2.0, Framework 7.1.0 and spring-kafka 4.2.0 jars).
 - **Add the waits up against the platform's grace period.** Kubernetes kills the container after
   `terminationGracePeriodSeconds` (default 30 s). The `preStop` delay, the web drain, later lifecycle
   phases, and executor waits (`spring.task.execution.shutdown.await-termination-period`,
@@ -210,8 +235,8 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
   `waitForTasksToCompleteOnShutdown` (or `acceptTasksAfterContextClose`) skips its phase wait and waits at
   destroy time, after every phase, only for its await-termination period; without a period it does not wait.
 - **The phase timeout bounds `stop(Runnable)` callbacks, not a blocking `stop()`** (spring-kafka 4.1.1, from
-  source). `DefaultKafkaProducerFactory` is a `SmartLifecycle` in phase `Integer.MIN_VALUE` without a
-  `stop(Runnable)` override; its `stop()` closes every producer it holds synchronously, one after another, each
+  source; the 4.2.0 bytecode has the same phase and still no `stop(Runnable)`). `DefaultKafkaProducerFactory`
+  is a `SmartLifecycle` in phase `Integer.MIN_VALUE` without a `stop(Runnable)` override; its `stop()` closes every producer it holds synchronously, one after another, each
   waiting up to `physicalCloseTimeout` (30 s by default) for unsent records. A factory that is not a bean is
   closed only if its owner calls `destroy()` or `reset()`, at destroy time with the same wait. Set the timeout
   and count each producer's close.
@@ -234,7 +259,9 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
 - Agent tags metrics with IDs or URLs - unbounded cardinality.
 - Agent registers a `Gauge` on a temporary object - it is collected and reports `NaN`.
 - Agent adds `@Timed`/`@Observed` without `management.observations.annotations.enabled=true` - nothing is recorded.
-- Agent configures `management.otlp.tracing.endpoint` in Boot 4 - it is inert; use `management.opentelemetry.tracing.export.otlp.endpoint`.
+- Agent configures `management.otlp.tracing.endpoint` in Boot 4 - it is inert; use `management.opentelemetry.tracing.export.otlp.endpoint` (or, on 4.2, the shared `management.opentelemetry.otlp.endpoint`).
+- Agent sets only the tracing endpoint with `micrometer-registry-otlp` on the classpath - metrics keep pushing to `localhost:4318`; set the metrics URL or the 4.2 shared endpoint.
+- Agent upgrades to Boot 4.2 and keeps dashboards on `http.server.requests.active` - the meter is no longer registered by default; set `management.metrics.observations.include-active-long-task-timer=true` or change the dashboards.
 - Agent adds a `ContextPropagatingTaskDecorator` and expects MDC in `@Async` - register the MDC accessor too.
 - Agent uses `spring-boot-starter-aop` - Boot 4's starter is `spring-boot-starter-aspectj`.
 - Agent wonders why traces are missing locally - sampling is 10% by default.

@@ -1,6 +1,9 @@
 # Kafka messaging, outbox, and CDC
 
-Spring Boot 4.1 manages Spring Kafka 4.1 and kafka-clients 4.2 (resolved 2026-09-29). Design for
+Spring Boot 4.2.0 manages Spring Kafka 4.2.0 and kafka-clients 4.4.0 (Boot 4.1: Spring Kafka 4.1,
+kafka-clients 4.2). Statements that name Spring Kafka 4.2.0 or kafka-clients 4.4 were re-run there
+against a 3-broker Kafka 4.3 cluster; not re-run on 4.2: the Kafka JSON mapper and Kotlin module
+note, and the outbox and CDC rules (they do not depend on the version). Design for
 **at-least-once** delivery: every consumer must tolerate duplicates, and every "send" must be traced
 back to durable state.
 
@@ -21,12 +24,16 @@ testImplementation("org.springframework.boot:spring-boot-starter-kafka-test") //
 - **(Boot 4.2) Build client property maps with `KafkaConfigBuilder`.** `KafkaProperties.buildConsumerProperties()`,
   `buildProducerProperties()`, `buildAdminProperties()` and `buildStreamsProperties()` are deprecated for
   removal; each now delegates to `KafkaConfigBuilder.of(kafkaProperties).consumer().build()` (or
-  `.producer()`, `.admin()`, `.streams()`), so the replacement returns the same map. Boot's own factories
-  add `.withConnectionDetails(connectionDetails)` before `build()`; a factory you declare from the bare map,
-  with either the old or the new call, does not see `KafkaConnectionDetails` (from source; not run),
-  which is where a service connection such as a Testcontainers broker supplies its address.
+  `.producer()`, `.admin()`, `.streams()`), so the replacement returns the same map (equal maps on
+  4.2.0). Boot's own factories add `.withConnectionDetails(connectionDetails)` before `build()`; a factory
+  you declare from the bare map, with either the old or the new call, does not see
+  `KafkaConnectionDetails`, which is where a service connection such as a Testcontainers broker supplies
+  its address. Measured on 4.2.0 with a `KafkaConnectionDetails` bean: Boot's consumer factory used its
+  bootstrap servers, while `buildConsumerProperties()`, `KafkaConfigBuilder.of(...).consumer().build()`
+  and a `DefaultKafkaConsumerFactory` built from that map used `spring.kafka.bootstrap-servers`; adding
+  `.withConnectionDetails(connectionDetails)` picked up the bean's servers.
 - JSON (de)serializers: use `JacksonJsonSerializer` / `JacksonJsonDeserializer` (Jackson 3). The old
-  `JsonSerializer` / `JsonDeserializer` are deprecated in Spring Kafka 4.
+  `JsonSerializer` / `JsonDeserializer` are deprecated for removal since Spring Kafka 4.0 (still so in 4.2.0).
 - Spring Kafka's `spring.json.*` consumer properties (`spring.json.value.default.type`,
   `spring.json.use.type.headers`, `spring.json.trusted.packages`) still configure the deserializer.
 - **Kafka's JSON (de)serializers build their own mapper**, not Boot's. `spring.jackson.*` settings and
@@ -57,7 +64,7 @@ testImplementation("org.springframework.boot:spring-boot-starter-kafka-test") //
   observed hides broker errors. Handle the future (log/metric/retry) or block with a timeout where
   the caller needs the outcome.
 - kafka-clients defaults to `acks=all` (printed as `acks = -1` in the config dump) and
-  `enable.idempotence=true` (since 3.0). Producer idempotence
+  `enable.idempotence=true` (since 3.0; read again from kafka-clients 4.4.0). Producer idempotence
   deduplicates retries **within one producer session** only. A restarted producer, or an application
   that calls `send()` twice, still creates duplicates. It is not end-to-end exactly-once.
 - Kafka transactions (`transactional.id`) make consume-transform-produce atomic **within Kafka**. They
@@ -80,11 +87,15 @@ class OrderEventsListener(private val handler: OrderEventHandler) {
 - Escape property placeholders in Kotlin annotation strings: `"\${app.kafka.order-topic}"`.
 - `suspend fun` listeners are supported, but Spring Kafka bridges them through Reactor. Without both
   `reactor-core` and `kotlinx-coroutines-reactor` on the classpath, the first record throws
-  `NoClassDefFoundError` and **the whole listener container stops**. With them, Spring Kafka acknowledges
+  `NoClassDefFoundError` and **the whole listener container stops** (Spring Kafka 4.2.0 run: neither is
+  pulled in by `spring-boot-starter-kafka`; with both added, the same listener processed every record). With them, Spring Kafka acknowledges
   the record only when the coroutine completes (possibly out of order), not when the method returns,
   so the "commit follows return" rule below does not apply as is. This relies on the container's
   acknowledgement supporting out-of-order commits (the default does); otherwise Spring Kafka only logs
-  a warning and acknowledges immediately. Prefer blocking listeners that
+  a warning and acknowledges immediately. Boot 4.2 adds
+  `spring.kafka.listener.await-async-results-on-stop=true` (default `false`) to make a stopping
+  container wait for those pending results, but only within the container's shutdown timeout (10 s
+  by default; from the property metadata and source, not run). Prefer blocking listeners that
   call blocking services ([transactions](transactions.md#coroutines)).
 - **Offset commit follows the listener's return.** The container commits after the listener returns
   normally (default `AckMode.BATCH`; `RECORD` commits per record). If the listener throws, the record
@@ -123,7 +134,8 @@ fun kafkaErrorHandler(template: KafkaTemplate<Any, Any>) =
 
 - `DefaultErrorHandler` retries in-process with the given back-off, then calls the recoverer. Without
   a custom handler, Spring's default is 10 attempts in total (1 + 9 retries, no delay), then the
-  record is logged and skipped. That is fast but silent; configure a recoverer.
+  record is logged and skipped (Spring Kafka 4.2.0: 10 deliveries, then the next record). That is fast
+  but silent; configure a recoverer.
   In-process retries **sleep the consumer thread**. That delays every partition assigned to that
   consumer, not only the failing one. If processing plus back-off between two polls exceeds
   `max.poll.interval.ms` (default 5 minutes), the consumer is evicted from the group and its partitions
@@ -132,8 +144,8 @@ fun kafkaErrorHandler(template: KafkaTemplate<Any, Any>) =
   the partition instead of sleeping) or retry topics for long delays.
 - `@RetryableTopic` (non-blocking retries) moves failing records to retry topics. Later records of the
   same key can then **overtake** the retried one, so do not use it where per-key order matters. It
-  does not support batch listeners or container-managed Kafka transactions. In Spring Kafka 4.1 the
-  back-off attribute is `backOff = BackOff(delay = 1000, multiplier = 2.0)`
+  does not support batch listeners or container-managed Kafka transactions. In Spring Kafka 4.1 and 4.2
+  (compiled on 4.2.0) the back-off attribute is `backOff = BackOff(delay = 1000, multiplier = 2.0)`
   (`org.springframework.kafka.annotation.BackOff`), and `attempts` counts the first delivery.
 - Classify failures. Deterministic failures (parse errors, contract violations) are not retryable;
   register them with `addNotRetryableExceptions` so they go straight to the dead-letter topic.
@@ -146,10 +158,16 @@ fun kafkaErrorHandler(template: KafkaTemplate<Any, Any>) =
   `KafkaTemplate` does **not** fail on it; `JacksonJsonSerializer` silently writes it as a Base64 JSON
   string, so the DLT holds a corrupted copy. Give `DeadLetterPublishingRecoverer` a map of templates
   keyed by value type (`ByteArray::class.java` → byte-array template, `Any::class.java` → JSON
-  template).
+  template). On Spring Kafka 4.2.0 the bytes `not json` reached the DLT as `"bm90IGpzb24="` through the
+  JSON template and unchanged through the map.
 - Dead-lettering breaks ordering for that key. Document how records are replayed from the DLT, and
   make replay an explicit, audited operation.
-- **An `Error` thrown out of a `@KafkaListener` never reaches the error handler** (spring-kafka 4.1.1).
+- **An `Error` thrown out of a `@KafkaListener` never reaches the error handler** (spring-kafka 4.1.1
+  and 4.2.0; on 4.2.0 against a broker: no error-handler call, `ConsumerStoppedEvent` with `ERROR`, no
+  committed offset, and the same record stopped the container again after `start()`). This is the
+  synchronous case: a listener that returns a `CompletableFuture` completed with an `Error` went to
+  the error handler like an exception (its recoverer logged "Backoff none exhausted"), the container
+  kept running and the offset was committed past the record (spring-kafka 4.2.0, Kafka 4.3, 2 runs).
   The record-listener path catches `RuntimeException` only; the consumer loop catches the `Error`, logs
   "Stopping container due to an Error", stops that consumer and nothing restarts it. Its offset is not
   committed, so a deterministic `Error` while reading the record stops the container again after every

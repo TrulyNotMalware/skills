@@ -1,7 +1,10 @@
 # JPA entities and repositories in Kotlin
 
-Spring Boot 4 manages Jakarta Persistence 3.2 and Hibernate ORM 7. Import `jakarta.persistence.*`,
-never `javax.persistence.*`. Do not declare Hibernate or JPA versions; let the Boot BOM manage them.
+Spring Boot 4 manages Jakarta Persistence 3.2 and Hibernate ORM 7 (Boot 4.2.0: Hibernate 7.4.15,
+Spring Data JPA 4.2.0). Import `jakarta.persistence.*`, never `javax.persistence.*`. Do not declare
+Hibernate or JPA versions; let the Boot BOM manage them. Statements that name 7.4.15 or Spring Data
+JPA 4.2 were re-run there (H2 2.5 and PostgreSQL 17); new-entity detection and batch writes were not
+re-run on 4.2.
 
 Contents: [Required build setup](#required-build-setup) · [Entity shape](#entity-shape) ·
 [Embeddables and value types](#embeddables-and-value-types) · [Relationships](#relationships) ·
@@ -16,7 +19,7 @@ Contents: [Required build setup](#required-build-setup) · [Entity shape](#entit
 
 See [kotlin-spring-basics](kotlin-spring-basics.md#build-setup-gradle-kotlin-dsl). `plugin.jpa`
 generates no-arg constructors and, since Kotlin 2.3.20, also opens `Entity`/`MappedSuperclass`/
-`Embeddable` classes. Older Kotlin needs an explicit `allOpen` block. If entity classes end up final,
+`Embeddable` classes (checked with `javap` on Kotlin 2.5.0). Older Kotlin needs an explicit `allOpen` block. If entity classes end up final,
 Hibernate cannot create lazy proxies for to-one associations, and lazy loading quietly becomes eager
 or fails. Verify with `javap -p` on a compiled entity when unsure.
 
@@ -183,11 +186,11 @@ internal fun effectiveClass(o: Any): Class<*> =
     if (o is HibernateProxy) o.hibernateLazyInitializer.persistentClass else o.javaClass
 ```
 
-Verified on Hibernate 7.4.5 against a **detached, uninitialized** proxy: equal in both directions,
-same hash, proxy stays uninitialized. Do not use `Hibernate.getClass()` or `Hibernate.getClassLazy()`
-here. Both need a session to resolve the real class of an uninitialized proxy and throw
-`LazyInitializationException` ("could not retrieve real entity class ... no Session") once it is
-detached. `final` keeps the proxy subclass from overriding the methods. Reading `other.id` on a proxy
+Verified on Hibernate 7.4.5 and 7.4.15 against a **detached, uninitialized** proxy: equal in both
+directions, same hash, proxy stays uninitialized. Do not use `Hibernate.getClass()` or
+`Hibernate.getClassLazy()` here. Both need a session to resolve the real class of an uninitialized
+proxy and throw `LazyInitializationException` once it is detached ("Could not initialize proxy ... no
+session" and "could not retrieve real entity class ... no Session"). `final` keeps the proxy subclass from overriding the methods. Reading `other.id` on a proxy
 returns the identifier without initializing it.
 
 Never include collections, associations, or mutable fields in `equals`, `hashCode`, or `toString`.
@@ -235,7 +238,7 @@ with `@EntityGraph` or `join fetch` for bounded graphs, or with a projection for
   PostgreSQL 17). Batch fetching (`@BatchSize`) after a paged parent query is a different mechanism.
   - Up to 7.3 (7.3.13 run), Hibernate loads every matching row and paginates in memory, logging
     HHH90003004. It throws instead when `hibernate.query.fail_on_pagination_over_collection_fetch=true`.
-  - From 7.4 (7.4.0, 7.4.5 and 7.4.11 run; Boot 4.1.1 manages 7.4.5), it moves offset and limit into
+  - From 7.4 (7.4.0, 7.4.5, 7.4.11 and 7.4.15 run; Boot 4.1.1 manages 7.4.5, Boot 4.2.0 7.4.15), it moves offset and limit into
     a derived table over the root entity by default. Plain `join fetch` and `left join fetch`,
     `@EntityGraph` on a paged derived query, `distinct`, `Slice` and `Limit` all page in SQL and return
     complete collections, with no warning. It still pages in memory (warning or fail setting as above)
@@ -243,13 +246,15 @@ with `@EntityGraph` or `join fetch` for bounded graphs, or with a projection for
     source, not run) when the `org.hibernate.limitInMemory` hint is set or the dialect lacks
     offset-in-subquery support, such as Sybase.
   - Where 7.4 applies the rewrite, three shapes that 7.3 paged in memory broke in the runs. A
-    `where` on the fetch alias is an SQL grammar error (`missing FROM-clause entry`). A second join
+    `where` on the fetch alias is an SQL grammar error (PostgreSQL `missing FROM-clause entry`, H2
+    column not found). A second join
     to the same collection without `distinct` (`join o.mutableItems x join fetch o.mutableItems
     where x.sku in ...`) silently returns wrong pages and totals (7.3 paged the same query
     correctly), and a `List` can hold duplicated children (on 7.3 as well); `select distinct o`
     fixes both. A correlated scalar subquery in the select list (`select o, (select count(...) ...)
-    from Order o join fetch o.mutableItems`) silently returns duplicate parents with truncated
-    collections.
+    from Order o join fetch o.mutableItems`) pages the joined rows: each parent comes back once per
+    child, and its collection is truncated wherever a page boundary splits its children (with three
+    children, page sizes 2 and 4 truncated, size 3 did not).
   - The count query of a `Page` must count the same parents as the content: same filters and join
     semantics, without the fetch, and `count(distinct o)` when a join can repeat a parent. A mismatch
     shows up as a wrong `totalElements` and `hasNext` on full pages while the content is right (Spring
@@ -258,7 +263,7 @@ with `@EntityGraph` or `join fetch` for bounded graphs, or with a projection for
     sort), then fetch the graph `where o.id in :ids` without paging and restore the ID order in code
     (`in` does not preserve it). The ID query's filter must match the fetch's join: an ID without
     children has no row in an inner `join fetch` (below, `getValue` then throws). Use it below 7.4 and
-    for any of the shapes above (run on 7.3.13 and 7.4.5, H2 and PostgreSQL).
+    for any of the shapes above (run on 7.3.13, 7.4.5 and 7.4.15, H2 and PostgreSQL).
 
     ```kotlin
     // in OrderRepository (the interface above), same model: UUID ids, mapped name mutableItems
@@ -280,8 +285,8 @@ with `@EntityGraph` or `join fetch` for bounded graphs, or with a projection for
 - **Do not filter on a fetched collection's alias.** `join fetch o.mutableItems i where i.status = 'OPEN'`
   loads each order with only the matching items, without a warning, and that truncated collection is
   what the persistence context holds: later code in the same transaction (`order.items.size`, a DTO
-  mapping, even a later unfiltered fetch of the same order) sees the wrong children (Hibernate 7.4, H2
-  and PostgreSQL). Filter with `exists (select 1 from OrderItem x where x.order = o and ...)` and fetch the
+  mapping, even a later unfiltered fetch of the same order) sees the wrong children (Hibernate 7.4 up
+  to 7.4.15, H2 and PostgreSQL). Filter with `exists (select 1 from OrderItem x where x.order = o and ...)` and fetch the
   collection unfiltered, or query the children directly.
 - **`join fetch` is an inner join.** Parents without children disappear from the result. Use
   `left join fetch` unless an empty collection should exclude the parent.
@@ -294,11 +299,13 @@ with `@EntityGraph` or `join fetch` for bounded graphs, or with a projection for
   `@Version`. Increment it in the query if concurrent editors must see the conflict.
 - `@Modifying(clearAutomatically = true)` detaches every managed entity. Anything pending on them is
   lost, including a `LockModeType.OPTIMISTIC_FORCE_INCREMENT` bump scheduled for commit (seen on
-  Hibernate 7.4: the row updated, version unchanged). Do not combine the two in one transaction; run the
-  bulk statement in its own unit or re-read afterwards.
+  Hibernate 7.4 up to 7.4.15: the row updated, version unchanged; without `clearAutomatically` the
+  bump survived). Do not combine the two in one transaction; run the bulk statement in its own unit or
+  re-read afterwards.
 - `@Modifying(flushAutomatically = true)` flushes pending entity changes before the bulk statement.
   Use it with `clearAutomatically` when earlier writes in the same transaction must not be lost.
-  It does not rescue commit-time actions such as the forced version increment above.
+  It does not rescue commit-time actions such as the forced version increment above (version still
+  unchanged with both flags, 7.4.15).
 
 ## Batch writes
 
@@ -345,13 +352,16 @@ entity is the aggregate; do not introduce a second model into a project that doe
   `repository.save()`, which then throws `ObjectOptimisticLockingFailureException`; a raw
   `EntityManager.merge` throws `jakarta.persistence.OptimisticLockException`), or keep load and save
   in one transaction on the managed entity. Setting the old version on a re-read **managed** entity does
-  not help: Hibernate checks the version it loaded. A bulk `update` query skips the version entirely
+  not help: Hibernate checks the version it loaded (all three re-run on Spring Data JPA 4.2.0 and
+  Hibernate 7.4.15). A bulk `update` query skips the version entirely
   ([bulk updates](#bulk-updates-and-versioning)).
 - **A derived `deleteBy…` is not guarded by the version you loaded.** Spring Data runs the query again and
-  removes whatever it returns (Spring Data JPA 4.1). Under READ COMMITTED a row that another transaction
+  removes whatever it returns (Spring Data JPA 4.1 and 4.2, PostgreSQL). Under READ COMMITTED a row that another transaction
   deleted and re-inserted under a new primary key between your read and the delete is loaded fresh, passes
-  its own version check and is removed; only the same-key rewrite is caught, and only because the first-level
-  cache hands back the stale managed instance. Remove the managed entity you loaded, or compare a column the
+  its own version check and is removed. Only the same-key rewrite is caught, and only because the
+  first-level cache hands back the stale managed instance whose version differs from the new row's: a
+  re-inserted row that starts at the same version number (the original was never updated) is removed as
+  well. Remove the managed entity you loaded, or compare a column the
   caller observed (a ciphertext, a token, a timestamp) before `delete(entity)` and fail on a mismatch. Pin it
   with two committed transactions: read, then delete-and-reinsert on the other thread, then delete.
 - Map inside the transaction. Mapping that walks lazy associations after the transaction ends fails
@@ -368,9 +378,9 @@ entity is the aggregate; do not introduce a second model into a project that doe
 Migration tools (Flyway, Liquibase) are out of scope here; these rules hold with any of them.
 
 - `spring.jpa.hibernate.ddl-auto=update` never drops tables or columns and does not report unmapped
-  ones. It does alter column types on Hibernate 7.4: a shortened `length` is applied with
-  `alter column ... set data type`, and if existing rows do not fit, the statement fails with only a
-  WARN log and startup continues (retried on every start). Where migrations manage the schema, use
+  ones. It does alter column types on Hibernate 7.4 (7.4.15 on PostgreSQL re-run): a shortened
+  `length` is applied with `alter column ... set data type`, and if existing rows do not fit, the
+  statement fails with only a WARN log and startup continues (retried on every start). Where migrations manage the schema, use
   `validate` (or `none`). `validate` fails startup on a missing table or column or a wrong column type,
   but not on an extra column or a different length.
 - Native SQL written for one engine (`INSERT IGNORE`, `ON CONFLICT`, `RETURNING`, JSON functions)

@@ -1,7 +1,8 @@
 # Kotlin + Spring basics
 
 Build setup, dependency injection, configuration binding, JSON, and logging. Statements tagged with a
-version were verified against the Spring Boot 4.1 reference docs on 2026-09-28.
+version were re-checked on Spring Boot 4.2.0 with Kotlin 2.5.0 (runs, bytecode, or the 4.2 reference
+docs, as each says).
 
 Contents: [Build setup (Gradle Kotlin DSL)](#build-setup-gradle-kotlin-dsl) ·
 [Dependency injection](#dependency-injection) ·
@@ -14,10 +15,10 @@ Contents: [Build setup (Gradle Kotlin DSL)](#build-setup-gradle-kotlin-dsl) ·
 
 ```kotlin
 plugins {
-    id("org.springframework.boot") version "4.1.1" apply false
-    kotlin("jvm") version "2.4.10"
-    kotlin("plugin.spring") version "2.4.10" apply false
-    kotlin("plugin.jpa") version "2.4.10" apply false
+    id("org.springframework.boot") version "4.2.0" apply false
+    kotlin("jvm") version "2.5.0"
+    kotlin("plugin.spring") version "2.5.0" apply false
+    kotlin("plugin.jpa") version "2.5.0" apply false
 }
 
 subprojects {
@@ -47,8 +48,8 @@ subprojects {
 Modules that declare entities also apply `org.jetbrains.kotlin.plugin.jpa`.
 
 - **Kotlin 2.3.20+:** `plugin.jpa` applies both no-arg and all-open with the JPA preset. Entity
-  classes and their members become open without further configuration (verified on 2.4.10: an
-  `@Entity` compiled with only `plugin.jpa` is non-final with open accessors).
+  classes and their members become open without further configuration (verified on 2.4.10 and
+  2.5.0: an `@Entity` compiled with only `plugin.jpa` is non-final with open accessors).
 - **Older Kotlin:** add an explicit `allOpen` block. Existing builds often still have one; it is
   harmless on newer versions.
 
@@ -65,7 +66,7 @@ generated; use `configure<org.jetbrains.kotlin.allopen.gradle.AllOpenExtension> 
 
 **Check that flags actually reach each module** rather than trusting the root script: compile a
 module class affected by the flag and inspect it with `javap -v -p`, or look for flag-specific
-compiler output (for example the "redundant" warning on 2.4) in
+compiler output (for example the "redundant" warning on 2.4+) in
 `./gradlew :module:compileKotlin --rerun --console=plain`.
 
 What each piece does:
@@ -74,16 +75,17 @@ What each piece does:
   `@Transactional`, `@Async`, `@Cacheable`, `@SpringBootTest`, including meta-annotations. It opens a
   class (and its members) only when the **class** carries one of them. A method-level
   `@Transactional`, `@Async` or `@Cacheable` opens nothing: a class without a stereotype, registered
-  through a `@Bean` method, stays `final` (verified with `javap` on Kotlin 2.4.10), and startup fails
+  through a `@Bean` method, stays `final` (verified with `javap` on Kotlin 2.4.10 and 2.5.0), and startup fails
   with `AopConfigException: Could not generate CGLIB subclass ... Cannot subclass final class`. With
   Boot's default class-based proxying, implementing an interface does not avoid it. Annotate the class,
   add a stereotype, or declare it and the advised methods `open`. It does **not** open `@Entity` classes.
 - `plugin.jpa` is `noarg` preconfigured for `@Entity`, `@Embeddable`, `@MappedSuperclass`. It
   generates a synthetic no-arg constructor that Hibernate can call. Kotlin code cannot call it.
   Since Kotlin 2.3.20 it also opens those classes (see above).
-- `kotlin-reflect` is required by Spring (Boot 4.1 docs list it with `kotlin-stdlib`).
-- Spring Boot 4 requires Kotlin 2.2+ and manages the Kotlin version. If the project pins Kotlin
-  explicitly in the plugins block, keep the compiler and `kotlin-reflect`/stdlib versions aligned.
+- `kotlin-reflect` is required by Spring (the Boot 4.2 docs list it with `kotlin-stdlib`).
+- Spring Boot 4 requires Kotlin 2.2+ and manages the Kotlin version (2.4.21 in Boot 4.2.0). If the
+  project pins a newer Kotlin in the plugins block, keep the compiler and `kotlin-reflect`/stdlib
+  versions aligned ([gradle-build](gradle-build.md#importing-the-spring-boot-bom)).
 - Kotlin 2.1+ treats JSpecify annotations (used by Spring Framework 7) as strict nullability
   automatically. `-Xjsr305=strict` still matters for libraries that ship JSR-305 annotations.
 
@@ -181,11 +183,12 @@ data class SlackProperties(
 - Validation does not cascade by itself. Constraints inside a nested class (`Retry.maxAttempts`)
   are checked only when the nested property is marked `@Valid`, including when it is created
   from its default value.
-- Default values in the constructor act as property defaults. Value classes are the exception: Boot
-  4.1 docs say relying on a value class's default value does not work with property binding.
+- Default values in the constructor act as property defaults. Value classes are the exception: the
+  Boot 4.2 docs say relying on a value class's default value does not work with property binding.
 - **An unresolved placeholder is not a startup failure.** If YAML says `bot-token: ${SLACK_TOKEN}`
   and the variable is missing, the binder keeps the literal string `${SLACK_TOKEN}` (observed with
-  Boot 4.1.1). `@Value` fails fast instead. For required secrets, add a constraint that rejects the
+  Boot 4.1.1 and 4.2.0). `@Value` fails fast instead (`PlaceholderResolutionException` at startup).
+  For required secrets, add a constraint that rejects the
   literal (for example `@field:Pattern(regexp = "^[^$].*")`) or validate in an `init` block.
 - A `data class` generates `toString()` with every field. Override it (as above) when the class holds
   secrets, or keep secrets out of the properties class.
@@ -215,7 +218,7 @@ Kotlin decides where an annotation on a constructor property (without an explici
 
 | Kotlin language version | Default for `@NotBlank val name: String` |
 |---|---|
-| 2.4+ | Constructor parameter **and** field (verified on 2.4.10; the compiler warns that `-Xannotation-default-target=param-property` is redundant) |
+| 2.4+ | Constructor parameter **and** field (verified on 2.4.10 and 2.5.0; the compiler warns that `-Xannotation-default-target=param-property` is redundant) |
 | 2.2–2.3 | Constructor parameter only, unless the build sets `-Xannotation-default-target=param-property` |
 | < 2.2 | Constructor parameter only |
 
@@ -244,7 +247,8 @@ Rules:
   `tools.jackson.databind.json.JsonMapper`. Check which one the project injects before adding a new
   mapper bean.
 - `JsonNode` is `Iterable<JsonNode>` **and** declares its own `map(Function<? super JsonNode, R>)`
-  that applies the function to the node itself (jackson-databind 3.2.2, `JsonNode.java:2101`). In
+  that applies the function to the node itself (jackson-databind 3.2.2 from source; also present in
+  3.1.8, Boot 4.2.0's managed version, by `javap`). In
   Kotlin a member wins over an extension, so `node.map { … }` is that member and yields one value,
   not a `List`, with no warning (`EXTENSION_SHADOWED_BY_MEMBER` fires only where an extension is
   declared). Iterate explicitly: `node.values().map { … }` for array elements, `node.properties()` for
@@ -288,8 +292,11 @@ Spring MVC honours Kotlin default values for optional handler parameters
 - Common choice: `io.github.oshai:kotlin-logging-jvm` with a file-level
   `private val log = KotlinLogging.logger {}`. Use lambda messages: `log.info { "created $id" }`.
 - **Name clash:** classes extending Spring bases such as `ResponseEntityExceptionHandler` inherit a
-  `protected val logger` (commons-logging). A file-level `logger` is shadowed by the inherited member,
-  producing confusing type errors. Use a different name (`log`) and keep it consistent in the project.
+  `protected val logger` (commons-logging). A file-level `logger` is shadowed by the inherited member.
+  Some calls then fail to compile (`logger.warn(e) { "..." }`: argument type mismatch), and others
+  compile and log the wrong thing: `logger.info { "..." }` calls commons-logging's `info(Object)` and
+  logs the lambda object (`...$$Lambda/...@...`), not the message (Kotlin 2.5.0, Framework 7.1). Use a
+  different name (`log`) and keep it consistent in the project.
 - Structured logging is built into Boot (`logging.structured.format.console=ecs|logstash|gelf`);
   do not add a Logstash encoder dependency just to get JSON logs.
 
@@ -314,4 +321,4 @@ Spring MVC honours Kotlin default values for optional handler parameters
 - Agent writes `@NotBlank` or `@Valid` on a constructor property below Kotlin 2.4 without `-Xannotation-default-target=param-property` - the annotation lands on the parameter only and Bean Validation ignores it; write `@field:` explicitly.
 - Agent marks a nested properties class without `@Valid` - its constraints are never checked, even when the nested object comes from its default value.
 - Agent puts transactional or cached work in a constructor, `init` block, or `@PostConstruct` - it runs on the raw target without proxy advice; use an `ApplicationReadyEvent` listener or an explicit call.
-- Agent names a file-level logger `logger` in a class extending `ResponseEntityExceptionHandler` - the inherited `protected val logger` shadows it; use `log`.
+- Agent names a file-level logger `logger` in a class extending `ResponseEntityExceptionHandler` - the inherited `protected val logger` shadows it, and `logger.info { "..." }` still compiles and logs the lambda object; use `log`.

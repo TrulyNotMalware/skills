@@ -25,19 +25,22 @@ exceptions and `runCatching`) is in the kotlin-style skill; use both together.
 
 ## Target versions
 
-Verified 2026-09-28. Version-bound statements in this skill and its references are tagged
-`(Boot 4.1)` or similar; when the project upgrades, re-check those first.
+Verified 2026-12-03 on Spring Boot 4.2.0 (Framework 7.1.0, Security 7.2.0), Kotlin Gradle plugin
+2.5.0, Gradle 9.9.3, JDK 25 on macOS (servlet runs on Tomcat 11.0.27). Version-bound statements in this
+skill and its references are tagged `(Boot 4.2)` or similar; a statement still tagged with an older
+version (`Boot 4.1.1`, `Framework 7.0.9`, `Security 7.1`) was not re-run on 4.2. When the project
+upgrades, re-check the tagged statements first.
 
 | Component | Baseline | Notes |
 |---|---|---|
-| Spring Boot | 4.1.x | Spring Framework 7, Hibernate 7, Jackson 3, JUnit 6. Statements tagged `(Boot 4.2)` were checked on 4.2.0 and describe what changes there; the rest has not been re-verified on 4.2 |
-| Kotlin | 2.2+ (Boot minimum), 2.4.x in use | BOM default 2.3.21; libraries must end up aligned with the Kotlin plugin (see gradle-build) |
+| Spring Boot | 4.2.x | Spring Framework 7.1, Spring Security 7.2, Hibernate 7.4 (7.4.15), Jackson 3.1, JUnit 6.1 (4.2.0 BOM). `(Boot 4.2)` marks what changed from 4.1 |
+| Kotlin | 2.2+ (Boot minimum), 2.5.x in use | BOM default 2.4.21; libraries must end up aligned with the Kotlin plugin, and under the dependency-management plugin `kotlin.version` must not be pinned below it (see gradle-build) |
 | Build | Gradle Kotlin DSL, multi-module | |
-| Tests | Kotest 6 + MockK, SpringMockK 5 | JUnit 6 platform underneath |
-| Spring Modulith | 2.1.x | Only [modulith](reference/modulith.md) depends on it |
-| Spring Kafka | 4.1.x | Boot-managed; used in [messaging-outbox](reference/messaging-outbox.md) |
-| Testcontainers | 2.x | Boot-managed; used in [testing](reference/testing.md) |
-| Spring Cloud (gateway projects) | 2025.1.x, Gateway Server WebFlux 5.0 | Only [webflux-gateway](reference/webflux-gateway.md) depends on it (verified 2026-10-14, with Spring Security 7.1) |
+| Tests | Kotest 6 + MockK, SpringMockK 5 | Run with Kotest 6.2.7, MockK 1.14.13, SpringMockK 5.0.1 on the JUnit 6.1 platform |
+| Spring Modulith | 2.2.x | Not Boot-managed; 2.2.0 BOM run on Boot 4.2.0 (2.1.x pairs with Boot 4.1). Only [modulith](reference/modulith.md) depends on it |
+| Spring Kafka | 4.2.x | Boot-managed (4.2.0 with kafka-clients 4.4.0 in the 4.2.0 BOM); used in [messaging-outbox](reference/messaging-outbox.md) |
+| Testcontainers | 2.x | Boot-managed (2.0.5 in 4.2.0, unchanged from 4.1.1); used in [testing](reference/testing.md) |
+| Spring Cloud (gateway projects) | 2026.0.x, Gateway Server WebFlux 5.1 | Only [webflux-gateway](reference/webflux-gateway.md) depends on it (verified 2026-12-03, with Spring Security 7.2) |
 
 The project's own build files win over this table. Read `build.gradle.kts`, `settings.gradle.kts`,
 `gradle/libs.versions.toml` (if present), and the root `AGENTS.md`/`CLAUDE.md` before changing
@@ -54,19 +57,24 @@ anything version- or convention-related.
 3. **Verify through Spring, not around it.** Proxy, transaction, binding, and injection behavior is
    invisible to plain unit tests. When you change wiring, prove it with a Spring-context test or by
    running the app (see Gotchas).
-4. Build with `./gradlew build --console=plain` and read the Kotlin `w:` lines. Add `--warning-mode
-   all` for Gradle deprecations, but read Kotlin warnings without it: with it, Gradle 9.7 rendered
-   them as `Problem found: Kotlin compiler warning` blocks and showed only the first 15. The mode
-   may already be on through `org.gradle.warning.mode=all` in `gradle.properties` (or a convention
-   plugin or init script that writes `org.gradle.warning.mode`) — check first, and treat "0 `w:`
-   lines next to problem blocks" or "exactly 15 blocks" as the mode, not as the count. The complete
-   list is in `build/reports/problems/problems-report.html` (distinct `"path":…,"line":` entries);
-   on Gradle 9.8.0 + KGP 2.4.10 `--warning-mode=summary` printed them nowhere on the console, so
-   read the report (with the mode set by a convention plugin or init script, a build carrying 16
-   warnings reported 0). An UP-TO-DATE compile task prints no warnings; force it with
-   `--rerun-tasks` (or after `clean`). The same applies to test evidence: with
-   `org.gradle.caching=true`, `clean build` restores unchanged `test` tasks FROM-CACHE (Gradle
-   9.7.1), so only `--rerun-tasks` proves the tests ran now; check the `build/test-results`
+4. Build with `./gradlew build --console=plain` and read the Kotlin `w:` lines: they are the only
+   complete list. Add `--warning-mode all` for Gradle deprecations, but do not count Kotlin warnings
+   from it: Gradle then renders them as `Problem found: Kotlin compiler: <ID>` blocks and shows at
+   most 15 per diagnostic, without a notice (Gradle 9.8.2 and 9.9.3 with KGP 2.4.21 and 2.5.0; 9.7
+   also stopped at 15). `build/reports/problems/problems-report.html` holds the same 15 per
+   diagnostic and only a count for the rest. The mode may already be on through
+   `org.gradle.warning.mode=all` in `gradle.properties` (or a convention plugin or init script that
+   writes `org.gradle.warning.mode`) — check first, and treat "0 `w:` lines next to problem blocks"
+   or "15 blocks of one diagnostic" as the mode, not as the count. `--warning-mode=summary` prints
+   the `w:` lines on those versions (on Gradle 9.8.0 + KGP 2.4.10 it printed them nowhere, and with
+   the mode set by a convention plugin or init script a build carrying 16 warnings reported 0; not
+   re-run). A compile task that does not run prints no warnings: UP-TO-DATE, or FROM-CACHE after
+   `clean` when `org.gradle.caching=true`. Force it with `--rerun-tasks`, `compileKotlin --rerun`, or
+   `clean` with `--no-build-cache`. A module with compile errors prints no warnings at all unless
+   `-Xreport-all-warnings` is set. Kotlin 2.5 also reports unused return values by default
+   (`RETURN_VALUE_NOT_USED`; see the kotlin-style skill). The same applies to test evidence: with
+   `org.gradle.caching=true`, `clean build` restores unchanged `test` tasks FROM-CACHE (Gradle 9.7.1
+   and 9.9.3), so only `--rerun-tasks` proves the tests ran now; check the `build/test-results`
    timestamps ("Malformed input" from `:test` is a locale problem: see
    [gradle-build](reference/gradle-build.md#build-behavior-and-verification)).
 
@@ -106,7 +114,7 @@ mechanism, the concrete reason, the minimal fix, and how you verified it. Do not
 | Calling other services: `RestClient`, HTTP interface clients (`@ImportHttpServices`), `WebClient`, timeouts, retries, errors in 2xx bodies, consuming streams (SSE/NDJSON), client tests | [reference/http-clients.md](reference/http-clients.md) |
 | WebFlux `WebFilter`s, Spring Cloud Gateway global/route filters and their order, `mono { }` filters, gateway defaults (property prefix, circuit-breaker timeout, forwarded headers), raw vs decoded paths, CORS on 401, reactive CSRF and JWT (multi-issuer, validators, JWK fetch), tests through the real gateway chain | [reference/webflux-gateway.md](reference/webflux-gateway.md) |
 | Spring Security filter chains (Kotlin DSL), JWT resource server, authorities mapping, method security, webhook signature filters and responses, security tests | [reference/security.md](reference/security.md) |
-| Spring Modulith: module packages in Kotlin (`@PackageInfo`), `verify()`, `@ApplicationModuleListener`, event publication registry | [reference/modulith.md](reference/modulith.md) |
+| Spring Modulith: module packages in Kotlin (`@PackageInfo`), `verify()`, `@ApplicationModuleListener`, event publication registry, `@Externalized` events to Kafka | [reference/modulith.md](reference/modulith.md) |
 | Kafka producers/consumers, `@KafkaListener`, error handlers and DLT, transactional outbox, Debezium CDC relays | [reference/messaging-outbox.md](reference/messaging-outbox.md) |
 | `@Scheduled` jobs, `@Async` and executor beans, scheduler/executor changes under virtual threads, jobs on several instances | [reference/scheduling-executors.md](reference/scheduling-executors.md) |
 | Writing or fixing tests: Kotest specs, MockK/`@MockkBean`, `@WebMvcTest`, `@DataJpaTest`, Testcontainers, time/concurrency in tests | [reference/testing.md](reference/testing.md) |
@@ -158,6 +166,8 @@ These are the Kotlin-specific failures that compile fine and pass unit tests.
 ## Maintaining this skill
 
 When bumping the target versions: update the table above, then grep this directory for version tags
-(`Boot 4`, `Hibernate 7`, `Jackson 3`, `Kotlin 2.`, `Spring Cloud 2025`, `Gateway Server WebFlux`,
-`Security 7.1`, `Modulith 2`, `Spring Kafka 4`, `Testcontainers 2`, `Kotest 6`) and re-verify each tagged statement against the
-official docs.
+(`Boot 4`, `Framework 7`, `Hibernate 7`, `Jackson 3`, `Kotlin 2.`, `2.4.21`, `2.5.0`, `Gradle 9`, `KGP`,
+`Spring Cloud 2026`, `Gateway Server WebFlux`, `Security 7.`, `kotlinx-coroutines 1.`, `Modulith 2`,
+`Spring Kafka 4`, `spring-kafka 4`, `kafka-clients 4`, `Spring Data JPA 4`, `Testcontainers 2`,
+`Kotest 6`) and re-verify each tagged statement against the
+official docs and by running it.

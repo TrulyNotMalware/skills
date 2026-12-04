@@ -4,7 +4,9 @@ Spring Framework 7 supports Kotlin coroutines in WebFlux, in Spring MVC controll
 `@Scheduled`, and in Spring Data repositories for **reactive** stores (`CoroutineCrudRepository` on
 R2DBC, reactive MongoDB, ...). Adding `suspend` to a JPA repository method does not make persistence
 non-blocking; JPA stays blocking. Supporting them does not make them the right
-default. Decide the concurrency model first, then follow the rules for that model.
+default. Decide the concurrency model first, then follow the rules for that model. The Spring
+integration statements below were measured on Boot 4.2.0 (Framework 7.1.0) with kotlinx-coroutines
+1.11.0, and earlier on Boot 4.1; the `@KafkaListener` one was not re-run on 4.2.
 
 Contents: [Choose the concurrency model](#choose-the-concurrency-model) ·
 [Structured concurrency](#structured-concurrency) · [Cancellation](#cancellation) ·
@@ -79,7 +81,10 @@ class BackgroundJobs : DisposableBean {
   that still escapes. Uncaught exceptions in `launch` go to the handler, not to any caller. For work that must survive a crash, use a durable
   mechanism (outbox, job table) instead.
 - Do not break the parent-child chain by passing `Job()` or `SupervisorJob()` into `launch`/`async`
-  (`scope.launch(Job()) { }`). That child no longer cancels with its parent.
+  (`scope.launch(Job()) { }`). That child no longer cancels with its parent. kotlinx-coroutines 1.11
+  deprecates the overloads that take a `Job` value (`Job()` or `SupervisorJob()` alone: a compiler
+  warning), but a combined context such as `launch(SupervisorJob() + Dispatchers.IO)` still compiles
+  without one.
 - `async` is for values you `await`. For side effects, use `launch`.
 
 ## Cancellation
@@ -93,7 +98,7 @@ class BackgroundJobs : DisposableBean {
     cancelled throws one while your coroutine is still active. Where that case should count as an
     ordinary failure, call `currentCoroutineContext().ensureActive()` in the catch instead of
     `throw e`: it throws only when this coroutine is cancelled (measured with a cancelled
-    `CompletableFuture.await()` inside a WebFlux filter, kotlinx-coroutines 1.10.2).
+    `CompletableFuture.await()` inside a WebFlux filter, kotlinx-coroutines 1.10.2 and 1.11.0).
 - Timeouts: `withTimeout` throws `TimeoutCancellationException` (a `CancellationException`), which
   cancels the block. `withTimeoutOrNull` returns `null`. Set explicit timeouts on remote calls too; a
   coroutine timeout does not close a blocking socket.
@@ -146,7 +151,7 @@ class BackgroundJobs : DisposableBean {
   `spring-boot-starter-webmvc` does **not** bring in; without that module the property is silently
   ignored. With it, Boot enables Reactor's automatic propagation (a JVM-global hook) and Spring adds
   `PropagationContextElement` to controller coroutines; registered accessors still decide what is
-  restored (verified on 4.1.1: MDC survives `delay` only with module + property + accessor). Because
+  restored (verified on 4.1.1 and 4.2.0: MDC survives `delay` only with module + property + accessor). Because
   the hook is JVM-global, one test context that enables it changes the behavior of later tests in
   the same JVM.
 - For MDC alone, `kotlinx-coroutines-slf4j`'s `MDCContext()` works without any registration. It is a
@@ -167,7 +172,8 @@ class BackgroundJobs : DisposableBean {
 - **`Flow` return types** are supported by WebFlux, and by MVC only with the Reactor bridge. In MVC,
   a `Flow` is **streamed** only for streaming media types (Server-Sent Events, NDJSON, or a text
   stream); for a normal JSON response it is collected into a JSON array first, so an infinite `Flow`
-  never completes the response (verified: no bytes written while the flow runs). A `Flow<String>`
+  writes nothing until the async request timeout ends the request with `503` (Tomcat's 30 s unless
+  `spring.mvc.async.request-timeout` is set; 31 s and, with `5s`, 6 s measured). A `Flow<String>`
   is written by the string converter instead of Jackson, so test with the real element type. **Without the bridge, an MVC handler returning `Flow` does not fail**:
   Jackson serializes the `Flow` object itself and the client gets `200` with `{}`.
 - Proxy-based advice on `suspend` functions is feature-specific. Check the feature's documented
@@ -204,10 +210,10 @@ class BackgroundJobs : DisposableBean {
 - Agent adds coroutines to a blocking MVC + JPA service for "performance" - virtual threads already cover blocking I/O.
 - Agent launches in `GlobalScope` - use `coroutineScope` or a bean-owned scope cancelled on destroy.
 - Agent wraps suspend calls in `runCatching` or `catch (e: Exception)` - cancellation is swallowed.
-- Agent passes `Job()`/`SupervisorJob()` into `launch` - the child detaches from its parent.
+- Agent passes `Job()`/`SupervisorJob()` into `launch` - the child detaches from its parent (1.11 warns for `Job()` or `SupervisorJob()` alone, not for `SupervisorJob() + dispatcher`).
 - Agent calls JPA/JDBC from a coroutine without offloading to a blocking-capable dispatcher - it blocks `Default` or the event loop.
 - Agent uses `async { restClient... }` for "parallel" calls - blocking clients run sequentially or block the caller; use a suspending client or offload.
-- Agent returns an infinite `Flow` from an MVC JSON endpoint - it is collected into a list and never completes; use SSE/NDJSON.
+- Agent returns an infinite `Flow` from an MVC JSON endpoint - it is collected into a list, nothing is written, and the request ends in a 503 at the async timeout; use SSE/NDJSON.
 - Agent creates `Dispatchers.IO.limitedParallelism(n)` per call - create one view per resource; it is not a separate pool.
 - Agent uses `runBlocking` inside a request or listener - thread blocking and possible deadlock.
 - Agent reads MDC or `SecurityContextHolder` after a suspension point - propagate the context or pass values explicitly.

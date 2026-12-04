@@ -24,14 +24,15 @@ reports each one. Read the matching reference before writing or reviewing code i
 
 ## Target versions
 
-Verified 2026-10-02 by running code on these versions. Version-bound statements are tagged
-`(Kotlin 2.4)`, `(ktlint 1.8)` or `(detekt 1.23)` / `(detekt 2.0)`.
+Verified 2026-12-03 by running code on these versions (macOS arm64, Temurin 21; runtime results
+also on Temurin 25; Gradle 9.9.3). Version-bound statements are tagged `(Kotlin 2.5)`,
+`(ktlint 1.8)` or `(detekt 1.23)` / `(detekt 2.0)`; comparisons with Kotlin 2.4 were run on 2.4.21.
 
 | Component | Baseline | Notes |
 |---|---|---|
-| Kotlin | 2.4.10 on JVM 21 | K2 compiler. Opt-in checks: `explicitApi()`, `-Xreturn-value-checker`, `-Xname-based-destructuring` |
-| ktlint | 1.8.0, `ktlint_official` | Formatting only: no semantic finding in about 55 probes |
-| detekt | 1.23.8 stable; 2.0.0-alpha.6 | 1.23.8 cannot load Kotlin 2.4 library metadata (it reads up to 2.1), so type-resolved rules miss calls into the standard library without an error; use detekt 2.0 with `--analysis-mode full` for them |
+| Kotlin | 2.5.0 on JVM 21 | K2 compiler. On by default at language version 2.5: the unused return value checker (`check` mode) and the bracket and full name-based destructuring syntax. Opt-in checks: `explicitApi()`, `-Xreturn-value-checker=full`, `-Xname-based-destructuring=name-mismatch` |
+| ktlint | 1.8.0, `ktlint_official` | Formatting only: no semantic finding in about 55 probes. Rejects the destructuring syntax Kotlin 2.5 accepts by default ("Not a valid Kotlin file") |
+| detekt | 1.23.8 stable; 2.0.0-alpha.7 | 1.23.8 cannot load Kotlin 2.5 library metadata (it reads up to 2.1), so type-resolved rules miss calls into the standard library without an error; use detekt 2.0 with `--analysis-mode full` for them (alpha.7 is built on Kotlin 2.4.10 and resolves 2.5 code) |
 | kotlinx.coroutines | 1.11.0 | Only for the cancellation pitfalls |
 
 The project's own build wins. Read `build.gradle.kts` (Kotlin version, `compilerOptions`,
@@ -46,13 +47,13 @@ and the root `AGENTS.md`/`CLAUDE.md` first.
 3. **Write the types at the edges first**: the Kotlin type of every value that comes from Java, a
    parser or a lookup, and the declared types of public functions and properties.
 4. **Build and read every warning.** The compiler prints no warnings for a module that also has
-   compile errors (Kotlin 2.4), so fix errors and build again before judging the warnings. Read them
-   in Gradle's default output (`w:` lines). Gradle's warning mode can hide or cut them, including
-   when `org.gradle.warning.mode` is set in `gradle.properties` by a convention plugin or init
-   script, so the report file `build/reports/problems/problems-report.html` is the source of truth.
-   An UP-TO-DATE compile task prints none, so force the compile. Measured numbers and the full
-   procedure: [classes-errors](reference/classes-errors.md#tooling). Then run the project's
-   ktlint and detekt tasks.
+   compile errors (Kotlin 2.5), so fix errors and build again before judging the warnings. Read them
+   in Gradle's default output (`w:` lines), the only complete list: `--warning-mode all` (also when
+   `org.gradle.warning.mode` comes from `gradle.properties`, a convention plugin or an init script)
+   and the problems report show at most 15 per diagnostic. A compile task that is UP-TO-DATE, or
+   FROM-CACHE after `clean` with the build cache on, prints none, so force it with `--rerun-tasks`.
+   Measured numbers and the full procedure: [classes-errors](reference/classes-errors.md#tooling).
+   Then run the project's ktlint and detekt tasks.
 5. For behaviour that no tool reports (see Gotchas), write a test with the edge value: `null`, an
    empty list, a duplicate key, a negative number, a value near `Int.MAX_VALUE`, a new enum
    constant.
@@ -128,7 +129,7 @@ says which tool, if any, reports the problem.
 - Agent leaves `TODO()` in a code path - `NotImplementedError` is an `Error` and escapes
   `catch (e: Exception)`.
 - Agent writes a constructor parameter without `val` and expects a property - there is none; an
-  unused parameter is dropped, and Kotlin 2.4 does not warn.
+  unused parameter is dropped, and Kotlin 2.5 does not warn.
 - Agent adds a `var` in a data class body - it is left out of `equals`, `toString` and `copy`, and
   `copy()` resets it.
 - Agent puts an `Array` in a data class - `equals` compares the array references, so equal
@@ -137,8 +138,10 @@ says which tool, if any, reports the problem.
   and may render as nothing. See [idioms](reference/idioms.md#strings-and-locale).
 - Agent exposes a `MutableList` as `List` - callers can cast it back and mutate the owner.
 - Agent builds a map with `associateBy` on keys that can repeat - earlier entries vanish.
-- Agent calls `list.plus(x)` or `s.trim()` and ignores the result - nothing changes; only the
-  opt-in `-Xreturn-value-checker` or a widened detekt rule reports it. See
+- Agent calls `list.plus(x)` or `s.trim()` and ignores the result - nothing changes; Kotlin 2.5
+  warns (`RETURN_VALUE_NOT_USED`) and Kotlin 2.4 only with `-Xreturn-value-checker=check`, and the
+  checker skips the module's own functions unless set to `full` or the file or class is
+  annotated `@MustUseReturnValues`. See
   [idioms](reference/idioms.md#ignored-results).
 - Agent writes `return` inside `forEach { }` - it returns from the enclosing function.
 - Agent writes `val ms: Long = 30 * 24 * 60 * 60 * 1000` - the `Int` product overflows first.
@@ -151,6 +154,7 @@ says which tool, if any, reports the problem.
 ## Maintaining this skill
 
 When bumping the target versions: update the table above, then grep this directory for
-`Kotlin 2.`, `2.4`, `2.5`, `ktlint 1.`, `detekt 1.`, `detekt 2.`, `-X` and `alpha`, and re-run each
-tagged statement. Compiler diagnostics and detekt rules change between releases (new K2 checks,
-detekt 2.0 leaving alpha); re-run the pitfall-to-tool mapping in the references.
+`Kotlin 2.`, `2.4`, `2.5`, `2.6`, `ktlint 1.`, `detekt 1.`, `detekt 2.`, `-X`, `alpha` and
+`Gradle 9.`, and re-run each tagged statement. Compiler diagnostics and detekt rules change
+between releases (new K2 checks, checks that become default, detekt rules that move between rule
+sets); re-run the pitfall-to-tool mapping in the references.
