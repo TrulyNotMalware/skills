@@ -152,6 +152,34 @@ data class Credentials(val user: String, val password: String) {
   `TransactionTemplate`, a rethrown checked exception from the callback comes back as
   `UndeclaredThrowableException`, so restore the flag there and return a failure instead. detekt's
   `TooGenericExceptionCaught` flags the broad `catch`, not the lost interrupt.
+- **An interrupt can arrive as an `IOException`.** A read from a JDK `HttpClient` body taken with
+  `BodyHandlers.ofInputStream()`, interrupted while it waits for data, threw `IOException` (message
+  `java.lang.InterruptedException`, cause `InterruptedException`) with the interrupt flag set again
+  (JDK 21.0.13 and 25.0.5, platform and virtual threads; the JDK 25 source closes the stream,
+  re-interrupts and wraps). On a platform thread, the flag was still set in a `catch` outside
+  `use { }` and through a `BufferedReader`, and a retried `HttpClient.send` with the flag still set
+  threw `InterruptedException` at once. A `catch (e: IOException)` that retries or logs an I/O
+  failure turns a cancellation into an error. Check the flag first; either stop and leave it set, or
+  clear it and throw `InterruptedException`, as the JDK's own blocking methods do:
+
+  ```kotlin
+  import java.io.IOException
+  import java.io.InputStream
+
+  fun readLines(body: InputStream, onLine: (String) -> Unit, onFailure: (IOException) -> Unit) {
+      try {
+          body.bufferedReader().useLines { lines -> lines.forEach(onLine) }
+      } catch (e: IOException) {
+          if (Thread.interrupted()) {
+              throw InterruptedException("interrupted while reading the body").apply { initCause(e) }
+          }
+          onFailure(e)
+      }
+  }
+  ```
+
+  `HttpClient.send` itself, interrupted while it waits for the response headers, throws a plain
+  `InterruptedException` with the flag cleared, as above.
 - Never catch `Throwable` or `Error`. Close resources with `use { }`. Two shapes are the exceptions: catch an
   `Error` only to log or record it and rethrow the same instance, or translate it at a framework boundary
   that would otherwise stop a whole consumer on it (the Kafka listener case in the kotlin-spring-boot
@@ -257,6 +285,7 @@ On Kotlin 2.4, also add `-Xreturn-value-checker=check`; Kotlin 2.5 runs that che
 - Agent leaves `TODO()` reachable - `NotImplementedError` escapes `catch (e: Exception)`.
 - Agent wraps a call in `runCatching` - it also catches `Error`s and coroutine cancellation.
 - Agent swallows an `InterruptedException` in `catch (e: Exception)` or `runCatching` - the flag is already cleared, so the loop's later `isInterrupted` check never fires and the work runs on.
+- Agent catches `IOException` around a JDK `HttpClient` `ofInputStream()` read and retries or logs it - an interrupt arrives as that `IOException`, with the flag set again; check the flag first, and clear it with `Thread.interrupted()` before throwing `InterruptedException`.
 - Agent catches `Exception` (or `IllegalStateException`) around suspending calls - cancellation is swallowed at every suspension point.
 - Agent judges warnings from a build that also has compile errors - the warnings are not printed.
 - Agent counts warnings after `clean` with the build cache on - the compile comes FROM-CACHE and prints none.

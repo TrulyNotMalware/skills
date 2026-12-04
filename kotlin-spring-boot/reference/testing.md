@@ -222,6 +222,29 @@ stereotype being removed, not against scan-range or exclude changes
 (`isAnnotationPresent(Component::class.java)` is false for `@Service` and other meta-annotated
 stereotypes).
 
+A runner can also pin a `FilterRegistrationBean`'s `urlPatterns` to the route that is actually
+served, but only with a non-default path: with the default, a registration that hard-codes the path
+passes too. When the runner binds the properties class, set the path with `withPropertyValues`. When
+the base runner registers the properties bean itself (`withBean(EndpointProperties::class.java)`, a
+plain class with no property binding), a second `withBean` of the same type replaces it only with
+`withAllowBeanDefinitionOverriding(true)`; without it the context fails with
+`BeanDefinitionOverrideException`. Compare with the path the serving bean uses, not with a literal:
+
+```kotlin
+runner
+    .withAllowBeanDefinitionOverriding(true)
+    .withBean(EndpointProperties::class.java, { EndpointProperties().apply { endpoint = "/v2/events" } })
+    .run { context ->
+        val served = context.getBean<ServedRoute>().path
+        served shouldBe "/v2/events"
+        context.getBean<FilterRegistrationBean<*>>().urlPatterns shouldContainExactlyInAnyOrder
+            listOf(served, "$served/*")
+    }
+```
+
+With the default `/events`, a registration hard-coding `listOf("/events", "/events/*")` passed the
+same assertion; with `/v2/events` it failed (Boot 4.2.0).
+
 ## MockK
 
 ```kotlin
@@ -240,6 +263,18 @@ saved.captured.status shouldBe OrderStatus.SUBMITTED        // assert the observ
 
 - Strict mocks by default. `relaxed = true` hides missing stubs by returning defaults; keep it for
   fire-and-forget sinks (event publishers, metrics).
+- **A relaxed Spring Data repository mock throws from `save`.** For
+  `interface PaymentRepository : JpaRepository<Payment, Long>`, MockK's generated class implements a
+  typed `save(Payment): Payment` override plus a bridge `save(Object): Object` that calls it; the
+  relaxed answer is a bare `java.lang.Object`, and the typed override's return cast fails inside the
+  call (reached through the bridge), even where the caller ignores the result:
+  `ClassCastException: class java.lang.Object cannot be cast to class ...Payment` (MockK 1.14.13).
+  Inside `TransactionTemplate.execute { }` or `runCatching` it becomes one more failure: a
+  success-path test lands in the failure branch, and a failure-path test can pass for the wrong reason.
+  Stub it to return its argument: `every { repository.save(any()) } answers { firstArg() }`. (A relaxed
+  mock of the unbound interface, `mockk<CrudRepository<Payment, Long>>(relaxed = true)`, returns the
+  `Object`: discarding the result succeeds, and the cast fails only where the caller uses it as a
+  `Payment`.)
 - `suspend` functions need `coEvery`/`coVerify`. Plain `every` on a suspend call does not compile
   or does not match.
 - Overloaded Java methods: `any()` resolves to the most specific overload, not to "any call".
@@ -253,6 +288,31 @@ saved.captured.status shouldBe OrderStatus.SUBMITTED        // assert the observ
   published; `any<Any>()` failed as it should.)
 - Assert outcomes (returned values, captured arguments, state) rather than only interactions. A
   test that only checks `verify { }` proves the code calls something, not that the result is right.
+- **A strict mock cannot report a call that never happens.** It fails an unstubbed call when the call
+  is made. When the code under test drops a state-changing outbound call (a remote delete, a publish,
+  a refund), the mock stays silent with or without a stub for it. Here the call is the outcome, so pin
+  it with the count and arguments the requirement gives (a retry, a batch or a branch that must not
+  call has its own count), here `verify(exactly = 1) { calendar.deleteEvent("e1") }` ("was not
+  called" where the strict mock alone passed); `checkUnnecessaryStub(calendar)` after the call also
+  fails on a stub nothing used (MockK 1.14.13). For an outgoing message, assert the fields its
+  consumer reads (the text or blocks a renderer shows) as well as its target: a captured message with
+  the right channel and a text missing its title passes a channel-only check.
+- To prove that a resolved value reaches a domain object that keeps it in a private field (a time
+  zone, a locale, a per-user limit), capture the object with a `slot` and call one of its own pure
+  methods, instead of reading the field by reflection (`ReflectionTestUtils.getField`), which pins
+  the field's name and representation rather than the behavior:
+
+  ```kotlin
+  val saved = slot<Reminder>()
+  every { store.save(capture(saved)) } just runs
+
+  ReminderService(zones = { ZoneId.of("Asia/Seoul") }, store = store).schedule(userId = "u1", at = LocalTime.of(10, 0))
+
+  saved.captured.nextFireAt(Instant.parse("2026-01-01T00:00:00Z")) shouldBe Instant.parse("2026-01-01T01:00:00Z")
+  ```
+
+  The assertion failed (`but was:<2026-01-01T10:00:00Z>`) when the service passed `ZoneOffset.UTC`
+  instead of the resolved zone.
 - Kotlin `object`s and top-level functions need `mockkObject`/`mockkStatic`, which are JVM-global.
   Undo exactly what you mocked (`unmockkObject(X)`, `unmockkStatic(...)`) in teardown. `unmockkAll()`
   also removes global mocks of other tests running in parallel. Do not run tests that mock the same
@@ -404,6 +464,17 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   spec of its caller: the unit spec stays green while a `DataSourceTransactionManager` over H2 fails
   at once (observed on Boot 4.1.1). Drive the guarded call through the real caller with a real
   manager, and check that the spec fails with the guard removed.
+- **Pin `@Transactional(propagation = Propagation.MANDATORY)` by its exact exception.** Called
+  without a transaction, the method throws `IllegalTransactionStateException` ("No existing
+  transaction found for transaction marked with propagation 'mandatory'"). Remove the annotation from
+  a `@Lock(PESSIMISTIC_WRITE)` repository query and the call still fails there, as
+  `InvalidDataAccessApiUsageException: No active transaction` wrapping
+  `jakarta.persistence.TransactionRequiredException`, before any SQL is sent (Hibernate 7.4.15 on H2,
+  Boot 4.2.0). `shouldThrow<RuntimeException>` and `shouldThrowAny` pass both ways; assert
+  `shouldThrow<IllegalTransactionStateException> { ... }` (it is not a `DataAccessException`). Call it
+  from a spec without a test transaction (`@Transactional(propagation = Propagation.NOT_SUPPORTED)` on
+  a `@DataJpaTest` spec), and, as for any guard above, check that the spec fails with the annotation
+  removed.
 - **`@TransactionalEventListener` in a hand-built `AnnotationConfigApplicationContext`** (no
   `@EnableTransactionManagement`) is not transactional. With the default `fallbackExecution = false`
   it never runs at all; with `fallbackExecution = true` it runs as a plain `@EventListener`:
@@ -418,6 +489,18 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   mutable clock with `advance(Duration)`). When SQL compares against the database's own clock
   (`CURRENT_TIMESTAMP`, `now()`), bind the timestamp from the application instead, or test on the
   real engine with the production zone settings.
+- **A bean that requires a `Clock` with no default needs a `Clock` bean in every context that loads
+  it.** Boot defines none, so a `@SpringBootTest`, including one booted from a test-only
+  `@SpringBootApplication`, fails to start: "Parameter 0 of constructor in ...Expirer required a bean
+  of type 'java.time.Clock' that could not be found" (Boot 4.2.0). A slice fails only if it loads such
+  a bean: `@DataJpaTest` skips `@Component`s, but it loads a repository fragment implementation, and
+  `TokenRepositoryCustomImpl(entityManager, clock)` failed it the same way. Declare the application's
+  `Clock` bean first (without it the application does not start either); a context that does not load
+  that configuration (a test-only `@SpringBootApplication`, a slice) then needs a fixed `Clock` from
+  one `@TestConfiguration` that the specs `@Import` (top-level test configurations are not scanned).
+  A constructor default (`clock: Clock = Clock.systemUTC()`) avoids the failure; in the measured
+  context a single `Clock` bean, when present, was injected instead of the default (with qualifiers or
+  several candidates, the usual autowiring rules decide).
 - **Concurrency:** give each thread its own transaction (`TransactionTemplate` inside the task).
   Assert that `latch.await(timeout, unit)` returned `true`. A timed-out wait silently turns a race
   test into a sequential one that still passes.
@@ -493,6 +576,32 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   then trust the green test. Derive expected behavior from the requirement, not from the code.
 - When the same agent writes the implementation and its tests, a misreading of the requirement is
   copied into both. Write the test cases from the requirement first, or review the tests separately.
+- **Write a permission or role matrix from the user-facing text** (help output, README, the command's
+  documentation), not from the code under test, and add one case asserting that the table's keys are
+  the enum's entries, so that a new enum value forces a decision:
+
+  ```kotlin
+  // From the help text: "Everyone can list. Owners and admins can invite. Only owners can remove."
+  private val expected: Map<Role, Set<Command>> =
+      mapOf(
+          Role.OWNER to setOf(Command.INVITE, Command.REMOVE, Command.LIST),
+          Role.ADMIN to setOf(Command.INVITE, Command.LIST),
+          Role.MEMBER to setOf(Command.LIST),
+      )
+
+  class PermissionMatrixTest :
+      FunSpec({
+          test("the table decides every role") { expected.keys shouldBe Role.entries.toSet() }
+          expected.forEach { (role, commands) ->
+              test("$role may run exactly $commands") {
+                  Command.entries.filter { Permissions.allows(role = role, command = it) }.toSet() shouldBe commands
+              }
+          }
+      })
+  ```
+
+  Without the first case, adding a `GUEST` role kept every row test green (the table has no row for
+  it) while the implementation's `role != MEMBER` already let guests invite.
 - A regression test must fail on the old code. Check this once by reverting the fix locally or by
   reasoning explicitly about which assertion would have failed.
 - **An empty spec passes.** With Kotest 6.2.5 on Gradle 9.7.1 and 6.2.7 on Gradle 9.9.3, a spec whose
@@ -580,6 +689,24 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
 - Agent commits rows from a spec that shares its database with other specs - they leak into later or
   concurrent specs; give committing specs their own database URL (plus `replace = NONE` in a slice)
   and truncate only when specs run sequentially.
+- Agent relies on a strict mock to catch a dropped remote delete or publish - a call that is never
+  made throws nothing; verify the count and arguments the scenario requires (`verify(exactly = 1)`
+  for one call).
+- Agent mocks a Spring Data repository with `relaxed = true` and lets the code call `save` - the
+  generated `save` throws `ClassCastException` inside the call, which `runCatching` or a transaction
+  template turns into the failure path; stub `answers { firstArg() }`.
+- Agent builds a role or permission table by reading the implementation - the test copies its
+  mistakes; take the table from the help text and assert that its keys equal the enum's entries.
+- Agent makes a bean require a `Clock` without a default - every test context that loads the bean
+  (a test `@SpringBootApplication`, a slice that loads a repository fragment) now needs a `Clock` bean;
+  declare the production bean first.
+- Agent pins `Propagation.MANDATORY` with `shouldThrow<RuntimeException>` - a lock query outside a
+  transaction fails without the annotation too; assert `IllegalTransactionStateException`.
+- Agent checks a filter registration's `urlPatterns` only with the default endpoint - a hard-coded
+  path passes; run it with a non-default endpoint and compare with the served path.
+- Agent reads a private field by reflection to check that a value reached a domain object - the test
+  pins the field's name and passes when the value is stored but used wrong; capture the object with a
+  `slot` and call its own method instead.
 
 ## Official sources
 
