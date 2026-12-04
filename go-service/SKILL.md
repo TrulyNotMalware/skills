@@ -25,20 +25,27 @@ skill; use both together. Read the matching reference before editing that area.
 
 ## Target versions
 
-Verified 2026-10-12 by running code on these versions, over HTTP/1.1 on darwin/arm64. Linux-only
-behaviour (inotify, cgroups, scratch images, systemd) is marked "(docs)" in the references.
+Verified 2026-10-12 by running code on these versions, over HTTP/1.1 on darwin/arm64; re-verified
+2026-12-03 on go1.27.4/1.26.11, modernc.org/sqlite v1.64.0, golang-jwt v5.4.0, x/crypto v0.59.0,
+caarlos0/env v11.4.2 and golangci-lint 2.15.0 (body-limit and body-drain tables, mux redirects,
+timeout errors, slog bug, SQLite rules, JWT, cookies, `CrossOriginProtection`, `go` lines, lint
+reports), and with pgx v5.13.0, franz-go v1.22.4, go-redis v9.24.1, goose v3.30.2 and fsnotify
+v1.10.1 against PostgreSQL 17.11, Kafka 4.3 (3 brokers) and Redis Cluster 8.10 (PostgreSQL, Kafka,
+Redis, goose and daemon claims). The server timeout, shutdown, panic and disconnect tables were last
+run on go1.27.3/1.26.10; each reference says what it did not re-run. Linux-only behaviour (inotify, cgroups, scratch images,
+systemd) is marked "(docs)" in the references.
 
 | Component | Baseline | Notes |
 |---|---|---|
-| Go toolchain | 1.27.1 (supported line: 1.26.8) | 1.27 drains small unread response bodies in the background after `Close` (reuse only once the drain ends); 1.26 sends 307 for mux redirects |
-| go.mod `go` line | 1.26.0 | x/sync v0.24.0 and modernc.org/sqlite v1.60.1 declare `go 1.26.0`, so `go mod tidy` rewrites a bare `go 1.26` |
-| SQLite | modernc.org/sqlite v1.60.1 | Driver name `sqlite`; pure Go |
-| PostgreSQL | pgx/v5 v5.11.0 | Measured against PostgreSQL 17 |
-| Auth | golang-jwt/jwt/v5 v5.3.1, x/crypto v0.58.0 | bcrypt |
-| Messaging, cache | franz-go v1.22.1, go-redis/v9 v9.23.0 | Measured against Kafka 4.3 and Redis Cluster 8 |
-| Daemon | fsnotify v1.10.1, x/sync v0.24.0 | fsnotify measured on kqueue; inotify from docs |
-| Config, telemetry | caarlos0/env/v11 v11.4.1, viper v1.21.0, client_golang v1.25.0, otel v1.47.0, otelhttp v0.72.0 | |
-| Migrations, tests | goose/v3 v3.29.0, testcontainers-go v0.44.0, goleak v1.3.0 | |
+| Go toolchain | 1.27.4 (supported line: 1.26.11) | 1.27 drains small unread response bodies in the background after `Close` (reuse only once the drain ends); 1.26 sends 307 for mux redirects |
+| go.mod `go` line | 1.26.0 | x/sync v0.25.0, x/crypto v0.59.0, caarlos0/env v11.4.2 and modernc.org/sqlite v1.64.0 declare `go 1.26.0`, so `go mod tidy` rewrites a bare `go 1.26` |
+| SQLite | modernc.org/sqlite v1.64.0 | Driver name `sqlite`; pure Go; SQLite 3.54.1 |
+| PostgreSQL | pgx/v5 v5.13.0 | Measured against PostgreSQL 17 |
+| Auth | golang-jwt/jwt/v5 v5.4.0, x/crypto v0.59.0 | bcrypt |
+| Messaging, cache | franz-go v1.22.4, go-redis/v9 v9.24.1 | Measured against Kafka 4.3 (3 brokers) and Redis Cluster 8; with `ContextTimeoutEnabled: true`, go-redis ≥9.24 reports a ctx deadline that expires during socket I/O as `context.DeadlineExceeded`; franz-go v1.22.4 calls `OnPartitionsLost` for a kicked member |
+| Daemon | fsnotify v1.10.1, x/sync v0.25.0 | fsnotify measured on kqueue; inotify from docs |
+| Config, telemetry | caarlos0/env/v11 v11.4.2, viper v1.21.0, client_golang v1.25.0, otel v1.47.0, otelhttp v0.72.0 | |
+| Migrations, tests | goose/v3 v3.30.2, testcontainers-go v0.45.0, goleak v1.3.0 | goose v3.30.2 requires modernc.org/sqlite v1.62.0 or later |
 | Routers (short notes) | chi/v5 v5.3.2, gin v1.12.0, echo/v4 v4.16.0 | Fiber is out of scope (not net/http) |
 
 Version tags follow go-style: `(go ≥1.22)` for the module's `go` line, `(main go ≥1.25)` for
@@ -150,7 +157,7 @@ says which tool, if any, reports each one.
 - Agent leaves a pgx `QueryRow` unscanned or `SendBatch` unclosed - a pooled connection is held and `pool.Close()` blocks forever. See [postgres-pgx](reference/postgres-pgx.md).
 - Agent keeps franz-go's default autocommit, or closes without flushing - records are re-read after a clean restart, or dropped. See [kafka](reference/kafka.md).
 - Agent parses JWTs without `WithValidMethods` and `WithExpirationRequired` - other algorithms and tokens that never expire pass. See [security-auth](reference/security-auth.md#verifying-jwts).
-- Agent drops an attribute in slog `ReplaceAttr` with `slog.Attr{}` - on Go 1.22–1.27.1 an emptied group makes JSONHandler write invalid JSON (golang/go#81970, fixed for Go 1.28). See [config-observability](reference/config-observability.md#the-replaceattr-empty-group-bug).
+- Agent drops an attribute in slog `ReplaceAttr` with `slog.Attr{}` - on Go 1.22–1.27.4 an emptied group makes JSONHandler write invalid JSON (golang/go#81970, fixed for Go 1.28). See [config-observability](reference/config-observability.md#the-replaceattr-empty-group-bug).
 - Agent follows a log file with `bufio.Scanner` or watches the file instead of its directory - the follower stops or misses rotation with no error. See [daemon](reference/daemon.md#following-a-file).
 - Agent lets the tailer return `context.Canceled` on SIGTERM and treats `Canceled` as success - a final flush that failed exits 0 with nothing logged (or, if `main` logs every error, the log shows `context canceled` instead of the flush error). See [daemon](reference/daemon.md#process-structure).
 
@@ -158,7 +165,9 @@ says which tool, if any, reports each one.
 
 When bumping versions: update the table above, then grep this directory for `toolchain ≥`,
 `main go ≥`, `go ≥`, `1.27`, `1.28`, `GODEBUG`, `pgx v5`, `golang-jwt`, `franz-go`, `go-redis`,
-`modernc`, `fsnotify`, `goose`, `client_golang`, `otel`, `#81970` and re-run each tagged
-statement. Re-run the body-drain measurements first (http-server's `MaxBytesReader` table,
-http-client's body drain); they changed between 1.26 and 1.27, while the server timeout, shutdown
-and disconnect tables were identical on go1.26.8 and go1.27.1.
+`modernc`, `fsnotify`, `goose`, `client_golang`, `otel`, `x/crypto`, `env v11`, `testcontainers`,
+`#81970` and re-run each tagged statement. Re-run the body-drain measurements first (http-server's
+`MaxBytesReader` table, http-client's body drain); they changed between 1.26 and 1.27 and again in
+go1.26.11 (the server's post-handler drain), while the server timeout, shutdown and disconnect
+tables were identical on go1.26.10 and go1.27.3. Count the at-once reuse by server connections, as
+the tables do: `httptrace` `GotConnInfo.Reused` gives a much higher rate for the same runs.

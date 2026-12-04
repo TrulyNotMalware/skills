@@ -1,6 +1,6 @@
 # Testing FastAPI applications
 
-Applies to pytest 9.1, pytest-asyncio 1.4, httpx 0.28, FastAPI 0.142, SQLAlchemy 2.1. Follow the
+Applies to pytest 9.2, pytest-asyncio 1.5, httpx 0.29, FastAPI 0.165, SQLAlchemy 2.1. Follow the
 project's existing test style first (sync `TestClient` or async `AsyncClient`, fixture layout,
 markers). The rules below are about what each choice silently changes. Framework-free pitfalls
 (captured output, mocks and patch targets, which copy of the package is imported) are in
@@ -27,13 +27,15 @@ asyncio_default_test_loop_scope = "session"
 - Some projects use AnyIO's pytest plugin instead (it is installed with FastAPI): tests marked
   `@pytest.mark.anyio` run with plain `@pytest.fixture` async fixtures and need no pytest-asyncio
   decorators. Do not mix the two styles in one module: in `auto` mode an `anyio` test also gets the
-  `asyncio` marker, and its fixtures run on pytest-asyncio's loop while the test runs on AnyIO's.
+  `asyncio` marker. On pytest-asyncio 1.4.0 its fixtures then run on pytest-asyncio's loop while
+  the test runs on AnyIO's; from 1.4.1 (1.5.0 alike) both run on pytest-asyncio's loop.
   AnyIO's plugin parametrizes `anyio_backend` over asyncio and trio (since 4.12 only over the
-  installed backends): with `trio` installed (also transitively) every `anyio` test runs twice,
-  and the trio run of asyncio-only code fails with
-  `TypeError: trio.run received unrecognized yield message`; before 4.12 the trio run fails even
-  without trio installed. Define an `anyio_backend` fixture returning `"asyncio"` in
-  `conftest.py`.
+  installed backends): with `trio` installed (also transitively) every `anyio` test runs twice.
+  In strict mode the trio run of asyncio-only code fails with
+  `TypeError: trio.run received unrecognized yield message`; in `auto` mode on pytest-asyncio 1.4.1
+  and 1.5.0 the `[trio]` case runs on asyncio and passes, so trio is never tested (anyio 4.16).
+  Before 4.12 the trio run fails even without trio installed. Define an `anyio_backend` fixture
+  returning `"asyncio"` in `conftest.py`.
 - By default every test runs on **its own event loop**. Anything bound to a loop that is created in
   one test or in a wider fixture and reused in another test breaks: pooled asyncpg connections of
   an engine, an `httpx.AsyncClient` with open network connections (`RuntimeError: Event loop is
@@ -43,9 +45,12 @@ asyncio_default_test_loop_scope = "session"
   `RuntimeError: ... attached to a different loop`,
   `InterfaceError: cannot perform operation: another operation is in progress`, or
   `InterfaceError: cannot rollback; the transaction is in error state`. They start at the first
-  test when a session fixture has already connected, at the second test otherwise, and then appear
-  **intermittently** (or at every teardown when a per-test connection fixture is used), because
-  the pool discards each broken connection. SQLite (`aiosqlite`) does not reproduce the problem.
+  test when a session fixture has already connected, at the second test otherwise. With
+  `pool_pre_ping=True` they then appear **in every second test** (plus teardown errors), because
+  the pool discards each broken connection, which looks like flakiness; without it every later
+  test fails with `another operation is in progress`, because the broken connection stays in the
+  pool (pytest-asyncio 1.5, asyncpg 0.32, PostgreSQL 17). SQLite (`aiosqlite`) does not reproduce
+  the problem.
 - Setting only `asyncio_default_fixture_loop_scope = "session"` is not enough: all async fixtures,
   function-scoped ones included, then run on the session loop while each test still gets its own
   loop. Set the test loop scope as well.
@@ -60,20 +65,22 @@ asyncio_default_test_loop_scope = "session"
 
 ## httpx and httpx2
 
-Starlette 1.7 builds `TestClient` on `httpx2` when it is installed and falls back to `httpx` with a
-deprecation warning. FastAPI 0.142's `standard` extra still installs `httpx`. Observed behavior is
-the same for `httpx` 0.28 and `httpx2` 2.13 in everything this file describes (redirects, lifespan,
-re-raised exceptions, 5 s default timeout, `ASGITransport`). This file uses `httpx`.
+Starlette 1.10 builds `TestClient` on `httpx2` when it is installed and falls back to `httpx` with a
+deprecation warning. FastAPI's `standard` extra installs only `httpx` up to 0.143 and `httpx` and
+`httpx2` both from 0.144 (0.165: httpx 0.29.0, httpx2 2.17.0), so a project on `fastapi[standard]`
+is in the next case by default. Observed behavior is the same for `httpx` 0.29 and `httpx2` 2.17
+in everything this file describes (redirects, lifespan, re-raised exceptions, 5 s default timeout,
+`ASGITransport`). This file uses `httpx`.
 
 When **both** packages are installed, `TestClient` uses `httpx2` without any message, while
-application and test code that does `import httpx` keeps using `httpx`. The two have separate
-class hierarchies: `except httpx.HTTPError` does not catch what `TestClient` raises, and objects of
-one package are not instances of the other's types. Check `pip list` for both before relying on
+application and test code that does `import httpx` keeps using `httpx`. The two have separate class
+hierarchies: `except httpx.HTTPError` does not catch what `TestClient` raises, and objects of one
+package are not instances of the other's types. Check `pip list` for both before relying on
 exception types or `isinstance` checks in tests. With only `httpx` installed, importing
 `fastapi.testclient` emits the deprecation warning, which fails the test run in projects that set
 `filterwarnings = error`. The warning is `starlette.exceptions.StarletteDeprecationWarning`, a
-`UserWarning` subclass rather than a `DeprecationWarning` (Starlette 1.7.0): `-W error::DeprecationWarning`
-does not catch it, `-W error` does.
+`UserWarning` subclass rather than a `DeprecationWarning` (Starlette 1.10.0): `-W
+error::DeprecationWarning` does not catch it, `-W error` does.
 
 ## Choosing a client
 
@@ -84,7 +91,7 @@ does not catch it, `-W error` does.
 | Lifespan | only inside `with TestClient(app) as client:` | never |
 | Redirects | followed | **not followed** (`307` is returned) |
 | Unhandled exception in the app | re-raised in the test | re-raised in the test |
-| Streaming response | fully buffered before the call returns | fully buffered |
+| Streaming response | `get`, `post` and the like: fully buffered before the call returns; `client.stream()` yields chunks as produced (Starlette 1.9) | fully buffered |
 | WebSockets | `with client.websocket_connect(...) as ws:` (the `with` block performs the handshake; a bare call runs nothing) | not available (`404`) |
 | `Host` header / `request.client` | `testserver` / `("testclient", 50000)` | `test` from `base_url` / `("127.0.0.1", 123)` |
 
@@ -98,15 +105,16 @@ does not catch it, `-W error` does.
   in the test anyway, so the handler's body is never seen without the flag. Handlers for specific
   exception classes return their response normally.
 - Because a bare `TestClient(app)` runs every request on a fresh loop, an engine created at import
-  time fails on the **second request** with the asyncpg `InterfaceError` above; inside `with` it
+  time fails on the **second request** with the asyncpg errors above; inside `with` it
   fails in the second test. Use `NullPool` for such engines in tests, or create the engine in
   `lifespan`.
 - Request timeouts (`timeout=`) have no effect with either in-process client: a handler that takes
   longer simply takes longer and returns `200` (`TestClient` also emits a deprecation warning for
   the argument, an error under `filterwarnings = error`). Bound async tests with
   `asyncio.timeout(...)`, and test real network timeouts against a running server.
-- With both clients, background tasks have finished when the call returns. That is a property of
-  the in-process transports, not of a real server. A background task that raises fails the test
+- With both clients, background tasks have finished when the call returns (`TestClient.stream()`
+  from Starlette 1.9 runs them only after the body is read to the end, and not at all on an early
+  exit). That is a property of the in-process transports, not of a real server. A background task that raises fails the test
   (the exception is re-raised after the `200` response was produced); with exceptions disabled the
   test passes and the failure is lost, which is what a real server shows too. Later tasks of the
   same response do not run.
@@ -118,9 +126,15 @@ does not catch it, `-W error` does.
   sends the session cookie. A client fixture shared across tests carries a login into later tests.
   Per-request `cookies=` is deprecated (a `DeprecationWarning`, an error under
   `filterwarnings = error`); set `client.cookies` instead.
-- Neither client yields streaming chunks as they are produced: the whole body is buffered before
-  headers are available, and an endless generator hangs the test without an error. Bound the
-  generator in tests, or test the generator function directly.
+- `ASGITransport` and `TestClient.get()`/`post()` do not yield streaming chunks as they are
+  produced: the whole body is buffered before headers are available, and an endless generator hangs
+  the test without an error. From Starlette 1.9, `with client.stream("GET", url) as response:` on a
+  `TestClient` returns as soon as the headers are ready and `iter_lines()` yields chunks as the app
+  produces them; leaving the `with` block early cancels the app (the generator receives
+  `CancelledError`). An endless stream that sleeps 0.05 s per line gave three lines in 0.11 s, with
+  `httpx` and `httpx2` alike; on Starlette 1.8 `stream()` hangs on it as well.
+  `AsyncClient` over `ASGITransport` has no such mode. Otherwise bound the generator in tests, or
+  test the generator function directly.
 
 ### Lifespan in tests
 
@@ -255,8 +269,8 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
   session-scoped).
 - With pytest-xdist every worker runs the session-scoped `engine` fixture against the same
   database: concurrent `create_all` fails with `UniqueViolationError ... pg_type_typname_nsp_index`
-  and the first worker to finish drops the tables the others still use (observed: 6 passed, 18
-  errors with `-n 4`; 24 passed serially). Give each worker its own schema or database (from
+  and the first worker to finish drops the tables the others still use (observed with `-n 4`: 15-22
+  of 24 passed and 6-9 errors over five runs, pytest-xdist 3.8; 24 passed serially). Give each worker its own schema or database (from
   `PYTEST_XDIST_WORKER`), or create the schema once before the workers start.
 - `join_transaction_mode="create_savepoint"` is what makes this work; do not drop it. With the
   default mode a `rollback()` in the application (or its failed flush) ends the **outer**
@@ -297,15 +311,16 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 - An assertion on a mock's `assert_called` proves only that the test called it. Assert on the
   observable result. For an `AsyncMock`, `assert_called_once_with(...)` also passes when the code
   **forgot the `await`** (the coroutine was created and dropped, `await_count == 0`); pytest
-  reports it only as `PytestUnraisableExceptionWarning: coroutine ... was never awaited`. Use
-  `assert_awaited_once_with(...)`.
+  reports it only as `RuntimeWarning: coroutine ... was never awaited` in the warnings summary
+  (under `-W error` the test fails with `PytestUnraisableExceptionWarning`; pytest 9.1 and 9.2).
+  Use `assert_awaited_once_with(...)`.
 - Patch where a name is **looked up**, not where it is defined: a module doing
   `from app.clients import send` must be patched as `app.service.send`.
 
 ## Gotchas
 
 - Agent adds an `async def` test to a strict-mode project without the marker - the test fails as "not natively supported"; add `@pytest.mark.asyncio` or follow the project's mode.
-- Agent uses a session- or module-scoped engine with default loop scopes - intermittent asyncpg `InterfaceError` or "different loop" failures.
+- Agent uses a session- or module-scoped engine with default loop scopes - asyncpg `InterfaceError` or "different loop" failures in every test or every second test.
 - Agent sets only the fixture loop scope - tests still run on their own loops, and every async fixture is now on a different loop than its test.
 - Agent reproduces a loop problem on SQLite - it does not occur there; use the project's database driver.
 - Agent uses `ASGITransport` and expects `lifespan` state - it never ran; use `LifespanManager` with `manager.app`, or overrides.
@@ -318,10 +333,10 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 - Agent asserts on a literal primary key - sequences survive the rollback.
 - Agent adds `-n auto` to a suite with a session-scoped schema fixture - workers collide on `create_all`/`drop_all`.
 - Agent tests an `exception_handler(Exception)` body through the default client - the exception is re-raised before the body can be asserted.
-- Agent tests an endless streaming endpoint - the client buffers the whole body and hangs.
+- Agent tests an endless streaming endpoint through `client.get()` or `ASGITransport` - the client buffers the whole body and hangs; `TestClient.stream()` (Starlette 1.9) reads chunks and cancels the app on exit.
 - Agent overrides a dependency of a mounted sub-application on the main app - the real dependency runs.
 - Agent uses a bare `TestClient(app)` with an import-time engine - the second request fails; `with` only postpones it to the second test; use `NullPool` or create the engine in `lifespan`.
-- Agent has `trio` in the environment and uses `@pytest.mark.anyio` - every test runs twice and the trio run fails.
+- Agent has `trio` in the environment and uses `@pytest.mark.anyio` - every test runs twice; in strict mode the trio run fails, and in `auto` mode on pytest-asyncio 1.4.1 and later it passes on asyncio, so trio is never tested.
 - Agent uses `freeze_time` around code that awaits a sleep or timeout - the test hangs.
 - Agent shares a client fixture across tests - cookies from an earlier login leak into later tests.
 - Agent tests `Secure` cookies or host allowlists with the default `http://testserver` - wrong result for the wrong reason.
@@ -336,7 +351,7 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 - Agent has both `httpx` and `httpx2` installed - `TestClient` uses `httpx2`; `except httpx.*` in tests catches nothing.
 - Agent relies on a background task having run because the test passed - a real server runs it after the response.
 - Agent tests PostgreSQL-specific code on SQLite - green tests, untested behavior.
-- Agent puts `pytest.skip(allow_module_level=True)` in a `conftest.py` to skip a directory when an environment variable is unset - when that directory or a file in it is the command-line target, pytest loads the conftest as an initial conftest and exits with a traceback (pytest 9.1); skip from a session-scoped fixture instead.
+- Agent puts `pytest.skip(allow_module_level=True)` in a `conftest.py` to skip a directory when an environment variable is unset - when that directory or a file in it is the command-line target, pytest loads the conftest as an initial conftest and exits with a traceback (pytest 9.1 and 9.2); skip from a session-scoped fixture instead.
 - Agent proves that `lifespan` cancels its background task by checking after `with TestClient(app)` exits - `TestClient` cancels every leftover task when its loop closes, so the test passes without `owner.close()`; wrap `app.router.lifespan_context` and read `task.cancelled()` right after the original lifespan exits.
 - Agent writes a thread-race test for a check-then-set done under two separate lock holds and sees it pass on the broken code - the GIL switch interval hides the race; `sys.setswitchinterval(1e-6)`, restored in `finally`, made the broken code fail 5 of 5 runs.
 - Agent writes a concurrency test whose second caller waits on an `asyncio.Event` - against a regression the duplicate waits forever and the suite hangs instead of failing; bound it with `asyncio.timeout(1)`.

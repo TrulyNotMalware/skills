@@ -1,6 +1,6 @@
 # SQLAlchemy 2 async with FastAPI
 
-Applies to SQLAlchemy 2.1 with `asyncpg` 0.31 on PostgreSQL. Async SQLAlchemy never performs
+Applies to SQLAlchemy 2.1 with `asyncpg` 0.32 on PostgreSQL 17. Async SQLAlchemy never performs
 implicit I/O: every place where sync SQLAlchemy would quietly run a query (lazy load, refresh of an
 expired attribute) raises `MissingGreenlet` instead. Most rules below follow from that.
 
@@ -50,11 +50,13 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
   request, never a module-level session.
 - Pool connections belong to the event loop that created them. An engine created at import time and
   used from another loop (a second `asyncio.run`, a test with its own loop) fails when it **reuses
-  a pooled connection** from the earlier loop. The message depends on the configuration: with
-  `pool_pre_ping=True` a `RuntimeError: ... attached to a different loop`; without it an asyncpg
-  `InterfaceError: cannot rollback; the transaction is in error state` that does not mention loops.
-  The broken connection is then discarded, so failures alternate (every second test or run), which
-  looks like flakiness. Creating the engine in `lifespan` avoids this in the application; for tests
+  a pooled connection** from the earlier loop (SQLAlchemy 2.1.9, asyncpg 0.32; the same with
+  2.1.6 and 0.31). With `pool_pre_ping=True` every second run fails with
+  `RuntimeError: ... attached to a different loop`: the broken connection is discarded, so
+  failures alternate, which looks like flakiness. Without it the first reuse fails with that
+  `RuntimeError` and every later one with an asyncpg `InterfaceError: cannot perform operation:
+  another operation is in progress` that does not mention loops: the broken connection stays in
+  the pool. Creating the engine in `lifespan` avoids this in the application; for tests
   see [testing](testing.md#pytest-asyncio-configuration).
 - Total connections are `(pool_size + max_overflow) x worker processes x replicas`. Keep that under
   the server's `max_connections`.
@@ -65,7 +67,7 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 - `pool_pre_ping` and `pool_recycle` act when a connection is **checked out**. They do not protect
   a connection that is already in use: when the server ends an idle-in-transaction session while
   the handler awaits something else, the next statement fails with
-  `InterfaceError: ... the underlying connection is closed`. After `await session.rollback()` the
+  `InterfaceError: ... connection is closed`. After `await session.rollback()` the
   session reconnects and works again; objects loaded before are expired.
 - `engine.dispose()` closes pooled connections, not connections that are still checked out.
 - Set `expire_on_commit=False`. With the default (`True`), reading any attribute of an object after
@@ -157,14 +159,17 @@ async def add_tag_if_new(session: AsyncSession, name: str) -> bool:
 ## Concurrency
 
 An `AsyncSession` is not safe for concurrent use. What `asyncio.gather` or a `TaskGroup` over one
-shared session does depends on the state of the session:
+shared session does depends on the state of the session and on the driver (asyncpg 0.32 on
+PostgreSQL 17 below; on aiosqlite the first-statement, `commit()` and `stream()` rows passed, which
+proves nothing about production):
 
 | Shared session, concurrent... | Result |
 |---|---|
 | reads, session already holds its connection | pass, but run **one after the other**: no speed-up |
 | first statements of the session (connection not yet checked out) | `InvalidRequestError: This session is provisioning a new connection; concurrent operations are not permitted`; always with `pool_pre_ping=True`, otherwise when the pool has to open a connection |
 | `flush()` | `InvalidRequestError: Session is already flushing` |
-| `commit()` next to other statements, `stream()` | `InterfaceError: ... another operation is in progress` and related state errors |
+| `commit()` next to other statements | `InvalidRequestError: This session is in 'prepared' state` (5 of 5 runs) and related state errors |
+| `stream()` next to other statements | `InterfaceError: ... another operation is in progress` |
 
 So the code can pass when an earlier dependency has already used the session and fail when it has
 not, and it never runs queries in parallel. For parallel queries, give each task its own session:
@@ -179,7 +184,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 async def count(sessionmaker: async_sessionmaker[AsyncSession], table: str) -> int:
     async with sessionmaker() as session:
         result = await session.execute(text(f"select count(*) from {table}"))  # trusted name
-        return result.scalar_one()
+        return int(result.scalar_one())
 
 
 async def counts(sessionmaker: async_sessionmaker[AsyncSession]) -> list[int]:
@@ -355,8 +360,9 @@ if another transaction has changed the row. Where current data matters, use
   - `ON DELETE CASCADE` in the database does not change this by itself. With the default cascade
     the ORM sets the children's foreign keys to `NULL` before deleting the parent, so the database
     cascade has nothing to delete: nullable children survive as orphans and nothing fails.
-    `passive_deletes=True` prevents that only for children not loaded in the session; loaded
-    children are still set to `NULL`. To delete the children, use
+    `passive_deletes=True` prevents that only while the parent's collection is not loaded: the
+    children of a loaded collection are still set to `NULL` (a child loaded on its own, through
+    `session.get()`, was deleted by the database). To delete the children, use
     `cascade="all, delete-orphan", passive_deletes=True`: the database deletes unloaded children
     and the ORM deletes loaded ones.
 
@@ -376,8 +382,8 @@ from app.models import Base  # your own module that imports every model module
 target_metadata = Base.metadata
 ```
 
-- Without a naming convention, an unnamed constraint (`UniqueConstraint("email")`) autogenerates
-  `op.create_unique_constraint(None, ...)` and a downgrade `op.drop_constraint(None, ...)`. The
+- Without a naming convention, an unnamed constraint (`UniqueConstraint("email")`) added to an
+  existing table autogenerates `op.create_unique_constraint(None, ...)` and a downgrade `op.drop_constraint(None, ...)`. The
   revision still exits `0`, with a comment in the file and a `UserWarning` on stderr; the
   downgrade fails with `CompileError: Can't emit DROP CONSTRAINT
   ... it has no name` (PostgreSQL 17: `upgrade` succeeds and the server names the constraint
@@ -426,7 +432,7 @@ class Base(DeclarativeBase):
 - Agent calls `refresh()` on an object with unflushed changes - the changes are discarded.
 - Agent calls a plain `refresh(obj)` on an object whose children were assigned in the constructor - the relationship is expired; refresh named columns only.
 - Agent bulk-deletes parents with `delete()` and relies on the ORM cascade - foreign key violation, or stale children left in the session.
-- Agent adds `ON DELETE CASCADE` to the foreign key and leaves the relationship at the default cascade - `session.delete(parent)` nulls the children's foreign keys first and they survive as orphans (loaded ones even with `passive_deletes=True`); use `cascade="all, delete-orphan", passive_deletes=True`.
+- Agent adds `ON DELETE CASCADE` to the foreign key and leaves the relationship at the default cascade - `session.delete(parent)` nulls the children's foreign keys first and they survive as orphans (those in a loaded collection even with `passive_deletes=True`); use `cascade="all, delete-orphan", passive_deletes=True`.
 - Agent sets `pool_timeout` to bound slow queries - it only bounds waiting for a connection.
 - Agent continues with a session after `IntegrityError` without rollback - `PendingRollbackError` or "current transaction is aborted"; use `begin_nested()`.
 - Agent processes a batch on one session with a `try` per item - the first database error aborts the whole batch, its failure marker included.
@@ -438,9 +444,9 @@ class Base(DeclarativeBase):
 - Agent assumes `Enum` stores `.value` - it stores the member name.
 - Agent relies on `onupdate` for rows changed by raw SQL - the column is not touched.
 - Agent writes naive datetimes (`datetime.now()`, `datetime.utcnow()`) - the stored instant depends on the host timezone.
-- Agent creates the engine at import time and uses it from more than one event loop - intermittent asyncpg `InterfaceError` or "different loop" errors.
+- Agent creates the engine at import time and uses it from more than one event loop - "different loop" errors on every second use, or an asyncpg `InterfaceError` on every use after the first failure.
 - Agent installs `sqlalchemy` without the `asyncio` extra - no `greenlet`; importing `sqlalchemy.ext.asyncio` fails.
-- Agent calls `session.in_transaction()` on an `async_scoped_session` - `AttributeError`: the proxy forwards `begin`, `commit`, `rollback`, `flush`, `refresh` and `execute` but not `in_transaction` (SQLAlchemy 2.0.48 and 2.1.3). Call it on the current session (`session()`), and remember that autobegin makes it `True` after any read.
+- Agent calls `session.in_transaction()` on an `async_scoped_session` - `AttributeError`: the proxy forwards `begin`, `commit`, `rollback`, `flush`, `refresh` and `execute` but not `in_transaction` (SQLAlchemy 2.0.48, 2.1.3, 2.1.6 and 2.1.9). Call it on the current session (`session()`), and remember that autobegin makes it `True` after any read.
 - Agent passes `poolclass=StaticPool` for every `sqlite+aiosqlite` URL, file databases included - all sessions share one connection, so another request's `close()` (a rollback) discards this request's flushed rows and its commit stores nothing. Use StaticPool only for `:memory:`, no-database and `mode=memory` URLs; SQLAlchemy 2.1.3 deprecates choosing it by itself for `mode=memory`.
 - Agent creates two engines from one in-memory SQLite URL (writer and reader) - two separate databases: `create_all` on one, `no such table` on the other.
 - Agent routes reads to a replica from `get_bind` by statement type (`Insert`/`Update`/`Delete` to the writer, everything else to the reader) - `refresh()` after `flush()`, a `SELECT` after Core DML, `with_for_update()`, `text()` DML and the pre-`SELECT` of `synchronize_session="fetch"` all hit the reader (verified with two file engines on one SQLite file). Pin the session to the writer after its first write (`after_flush`, and `do_orm_execute` for ORM update/delete) and give locking reads an explicit opt-in.

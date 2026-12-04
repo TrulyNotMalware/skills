@@ -24,17 +24,20 @@ the matching reference before writing or reviewing code in that area.
 
 ## Target versions
 
-Verified 2026-10-01 by running code on these versions, extended 2026-10-13, 2026-10-14 and 2026-10-19.
-Version-bound statements are tagged `(Python 3.14)`, `(ruff 0.16)`, `(mypy 2.3)`, `(pytest 9.1)`,
-`(ty 0.0.86)` or `(pyright 1.1.414)`.
+Verified 2026-10-01 by running code on these versions, extended 2026-10-13, 2026-10-14 and 2026-10-19,
+re-verified 2026-10-26 on ruff 0.17.2, mypy 2.4.0, ty 0.0.92 (pytest 9.1.1, Python 3.14.0), and
+re-verified 2026-12-03 on Python 3.15.2 (3.14.0 and 3.14.10 for comparison), ruff 0.17.6 (0.16.10 and
+0.17.2 for comparison), mypy 2.4.1, ty 1.0.0 (0.0.92 for comparison), pyright 1.1.414 and pytest 9.2.0.
+Version-bound statements are tagged `(Python 3.15)`, `(ruff 0.17)`, `(mypy 2.4)`, `(pytest 9.2)`,
+`(ty 1.0)` or `(pyright 1.1.414)`.
 
 | Component | Baseline | Notes |
 |---|---|---|
-| Python | 3.14 | Lazy annotations (PEP 649); `except A, B:` without parentheses; inline type parameters (PEP 695) are since 3.12 |
-| ruff | 0.16 | Linter and formatter; `B909` and `PLW1514` are still preview rules |
-| mypy | 2.3 | `strict = true`; no implicit `Optional` |
-| pytest | 9.1 | The testing reference; `unittest.mock` from the standard library |
-| ty, pyright | 0.0.86, 1.1.414 | Only where a project uses them instead of mypy; they report less by default |
+| Python | 3.15 | UTF-8 default encoding (PEP 686) and `lazy` imports (PEP 810) since 3.15; lazy annotations (PEP 649) and `except A, B:` without parentheses since 3.14; inline type parameters (PEP 695) since 3.12 |
+| ruff | 0.17 | Linter and formatter; `B909`, `PLW1514`, `RUF075` and `UP052` are still preview rules |
+| mypy | 2.4 | `strict = true`; no implicit `Optional` |
+| pytest | 9.2 | The testing reference; `unittest.mock` from the standard library |
+| ty, pyright | 1.0, 1.1.414 | Only where a project uses them instead of mypy; they report less by default |
 
 The project's own configuration wins. Read `pyproject.toml` (or `ruff.toml`, `mypy.ini`,
 `setup.cfg`) and the root `AGENTS.md`/`CLAUDE.md` first, and check `python --version` of the
@@ -83,7 +86,7 @@ interpreter that actually runs the code.
 | Function signatures, return types, generics, `Any` vs `object`, `X \| None`, `TYPE_CHECKING` imports, `Protocol` and `runtime_checkable`, `TypedDict`, `NewType`, `Enum` exhaustiveness, `@override`, context manager return types, what mypy does and does not check, ty or pyright instead of mypy | [reference/typing.md](reference/typing.md) |
 | Loops and comprehensions, default arguments, shared mutable state, closures, `zip`, generators, truthiness and `None`, `match`, strings, floats, NaN and money, datetimes, encodings, exceptions and cleanup, `@contextmanager`, `subprocess`, thread and process pool futures, caching | [reference/idioms.md](reference/idioms.md) |
 | Writing or fixing tests: fixtures, `monkeypatch`, `unittest.mock` patches and `reset_mock`, captured output (`capsys`, `capfd`, `caplog`), `pytest.approx`, which copy of the package the tests import (`--import-mode`, `python -m pytest`), tests that pass on buggy code | [reference/testing.md](reference/testing.md) |
-| Naming, shadowed builtins and module names, keyword-only parameters, dataclass options, imports and import-time work, `from` imports of mutable settings, `__main__` guard, exception hierarchy and constructors, where to catch `Exception`, logging and `extra`, comments and docstrings, ruff and mypy configuration, lint and format order, version floor per tool | [reference/structure.md](reference/structure.md) |
+| Naming, shadowed builtins and module names, keyword-only parameters, dataclass options, imports and import-time work, `lazy` imports, `from` imports of mutable settings, `__main__` guard, exception hierarchy and constructors, where to catch `Exception`, logging and `extra`, comments and docstrings, ruff and mypy configuration, lint and format order, version floor per tool | [reference/structure.md](reference/structure.md) |
 
 ## Gotchas
 
@@ -136,12 +139,16 @@ says which tool, if any, reports the problem.
 - Agent validates input with `assert` - removed under `python -O`.
 - Agent lets a linter move a Pydantic field's import under `TYPE_CHECKING` - imports fine, fails
   on first use. See [typing](reference/typing.md#imports-used-only-in-annotations).
-- Agent names a file `logging.py` or a parameter `id` - the standard module or builtin is
-  shadowed.
+- Agent names a file `logging.py` or `types.py`, or a parameter `id` - the standard module or
+  builtin is shadowed.
+- Agent lets an import become lazy (`lazy import`, `-X lazy_imports=all`, ruff's `TC` fix at `py315`)
+  whose module registers something at import time - the registry stays empty.
+  See [structure](reference/structure.md#modules-and-imports).
 
 ## Maintaining this skill
 
 When bumping the target versions: update the table above, then grep this directory for `Python 3.`,
-`3.14`, `ruff 0.`, `mypy 2.`, `pytest 9.`, `ty 0.`, `pyright 1.`, `typeshed`, `preview`, `PEP 6` and
-`PEP 7`, and re-run each tagged statement. Rule codes change status between ruff releases (preview
-to stable, renames); re-run the pitfall-to-rule mapping in `reference/idioms.md`.
+`3.15`, `py31`, `ruff 0.`, `mypy 2.`, `pytest 9.`, `ty 1.`, `pyright 1.`, `typeshed`, `preview`,
+`PEP 6`, `PEP 7` and `PEP 8`, and re-run each tagged statement. Rule codes change status between
+ruff releases (preview to stable, renames, the default rule set); re-run the pitfall-to-rule
+mapping in `reference/idioms.md`. ty 1.0 renamed rules too.

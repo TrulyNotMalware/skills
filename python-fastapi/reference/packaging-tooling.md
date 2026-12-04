@@ -1,6 +1,6 @@
 # Project layout, dependencies, linting, type checking, serving
 
-Applies to Python 3.14, ruff 0.16, mypy 2.3, uvicorn 0.54, uv 0.13, fastapi-cli 0.0.32. Follow
+Applies to Python 3.15, ruff 0.17, mypy 2.4, uvicorn 0.55, uv 0.13, fastapi-cli 0.0.34. Follow
 the project's existing tooling (`pip` + `requirements.txt`, `uv`, hatch, ...) rather than
 introducing another; this file lists what each tool silently does or does not check.
 
@@ -33,7 +33,7 @@ Contents: [Dependencies](#dependencies) · [Linting with ruff](#linting-with-ruf
   `pip install -e ".[dev]"` prints `WARNING: ... does not provide the extra 'dev'`, exits 0 and
   installs the project and its runtime dependencies but none of the group (pip 25.0.1, 25.2,
   26.2). Install a group with `pip install --group dev` (pip 25.1 or
-  later; pip 25.0 rejects the option) or with `uv sync`.
+  later; pip 25.0 rejects the option, and does not run on Python 3.15 at all) or with `uv sync`.
 - `requires-python = ">=3.14"` in `pyproject.toml` is enforced only when the project itself is
   installed (`pip install .`); `pip install -r requirements.txt` never reads it, and pip ignores
   `.python-version`. uv uses `.python-version` to pick the interpreter (uv 0.13): a pin outside
@@ -41,10 +41,13 @@ Contents: [Dependencies](#dependencies) · [Linting with ruff](#linting-with-ruf
   `uv venv`, which creates the mismatched venv. A pinned interpreter that is not installed is
   downloaded first; with `UV_PYTHON_DOWNLOADS=never` the command fails with "No interpreter
   found" instead. Set both, and pin the interpreter in the image.
-- FastAPI's `standard` extra installs `httpx` (`<1.0`, not `httpx2`), `python-multipart`,
-  `email-validator`, `uvicorn[standard]`, `pydantic-settings`, `pydantic-extra-types`, the OpenTelemetry SDK and OTLP
-  exporter, `jinja2`, and the `fastapi` CLI (`standard-no-fastapi-cloud-cli` leaves the cloud
-  CLI out). Without `python-multipart`, declaring `Form()`, `File()` or `UploadFile` raises
+- FastAPI's `standard` extra installs `httpx` (`<1.0`) and, from 0.144, `httpx2` as well (0.143
+  had `httpx` only), so `TestClient` uses `httpx2`
+  ([testing](testing.md#httpx-and-httpx2)). It also installs `python-multipart`,
+  `email-validator`, `uvicorn[standard]`, `pydantic-settings`, `pydantic-extra-types`, the
+  OpenTelemetry SDK and OTLP exporter, `jinja2`, and the `fastapi` CLI
+  (`standard-no-fastapi-cloud-cli` leaves the cloud CLI out). Without `python-multipart`,
+  declaring `Form()`, `File()` or `UploadFile` raises
   `RuntimeError: Form data requires "python-multipart"` at route decoration, at import time.
   `uvicorn` without `[standard]` starts without complaint, but a WebSocket upgrade is served as
   plain HTTP with only a warning (`No supported WebSocket library detected`).
@@ -55,7 +58,7 @@ Contents: [Dependencies](#dependencies) · [Linting with ruff](#linting-with-ruf
 ```toml
 [tool.ruff]
 line-length = 100
-target-version = "py314"
+target-version = "py315"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "ANN", "ASYNC", "FAST", "RUF006", "T20"]
@@ -65,7 +68,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "ANN", "ASYNC", "FAST", "RUF006", "T2
   `**kwargs` (`ANN002`, `ANN003`), and every return type including `-> None` on `__init__`
   (`ANN201`-`ANN206`), in tests and fixtures too. It also flags `Any` (`ANN401`); keep that on and
   silence it per line where `Any` is really meant. `ANN` and mypy overlap but neither replaces the
-  other (ruff 0.16, mypy 2.3): mypy `strict` accepts `def __init__(self, x: int):` without
+  other (ruff 0.17, mypy 2.4): mypy `strict` accepts `def __init__(self, x: int):` without
   `-> None`, and ruff accepts bare `list` and `dict`, which mypy rejects as missing type
   arguments. Run both.
 
@@ -77,7 +80,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "ANN", "ASYNC", "FAST", "RUF006", "T2
 - `FAST002` flags `Depends()`/`Query()`-style defaults declared without `Annotated`; `FAST003` flags a path parameter
   missing from the handler signature (the route works and the value is silently ignored).
   `FAST001` (redundant `response_model`) does **not** fire under `target-version = "py314"` or
-  with `from __future__ import annotations` in ruff 0.16; do not rely on it.
+  `"py315"`, or with `from __future__ import annotations`, in ruff 0.17; do not rely on it.
 - `RUF006` flags `asyncio.create_task(...)` whose result is discarded
   ([asyncio-concurrency](asyncio-concurrency.md#tasks-and-ownership)).
 - ruff does not know about per-request `httpx.AsyncClient()`, sessions shared across tasks,
@@ -132,7 +135,10 @@ warn_required_dynamic_aliases = true
   `terminationGracePeriodSeconds` ([asyncio-concurrency](asyncio-concurrency.md#tasks-and-ownership)).
 - `--limit-concurrency N` returns `503` beyond the limit instead of queueing (it counts open
   connections, so the effective bound is `N - 1`); without it, load queues on the event loop and
-  the threadpool with no back-pressure.
+  the threadpool with no back-pressure. The `N - 1` holds for connections that arrive spread out:
+  with a limit of 3, five slow requests 0.1 s apart got `200, 200, 503, 503, 503`, but the same
+  five at once got `503` on all of them with h11 and served 0 to 2 with httptools (uvicorn 0.54
+  and 0.55). A burst larger than the limit is rejected almost entirely.
 - Containers: run as a non-root user; set `PYTHONUNBUFFERED=1`, or buffered stdout output
   (`print`, `sys.stdout.write`) is lost on SIGKILL and `os._exit` when stdout is a pipe
   (`logging.StreamHandler` flushes after every record and is not affected; stderr is line
@@ -144,13 +150,14 @@ warn_required_dynamic_aliases = true
   command, also after `&&`, `;` or `export`; a pipeline keeps the shell in all three. macOS's
   `/bin/dash` does exec it, so check inside the image, not on the host. A shell at PID 1 ignores
   SIGTERM and does not forward it: `docker stop` waited its 10 s and killed the container
-  (exit 137), and the lifespan shutdown never ran (uvicorn 0.54). Use the `exec` form, or
-  `exec uvicorn ...` as the last command (stopped in 0.3 s, exit 0).
+  (exit 137), and the lifespan shutdown never ran (uvicorn 0.55 in `python:3.15-slim` and
+  `python:3.14-slim` on trixie, bash 5.2.37, `python:3.15-alpine`). Use the `exec` form, or
+  `exec uvicorn ...` as the last command (stopped in 0.3-0.4 s, exit 0).
 - When the image is built with `uv sync --no-dev` and started with `uv run ...`, uv syncs again
   before running and installs the `dev` group (uv 0.13, measured outside a container). That needs
   the network at startup and changes the environment that was built. Start with
   `uv run --no-sync`, set `UV_NO_SYNC=1`, or exec the program from `.venv/bin`.
-- `fastapi run` (fastapi-cli 0.0.32) has no `--timeout-graceful-shutdown`, `--limit-concurrency`
+- `fastapi run` (fastapi-cli 0.0.32 and 0.0.34) has no `--timeout-graceful-shutdown`, `--limit-concurrency`
   or `--log-config` option and passes none of them to uvicorn; when stdout is a TTY it installs
   its own log config (from source, not run). `UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN=1` does not help:
   only uvicorn's own CLI reads `UVICORN_*` variables. With one open stream, `fastapi run` was

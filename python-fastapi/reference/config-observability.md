@@ -1,7 +1,7 @@
 # Logging, metrics, tracing, health
 
-Applies to uvicorn 0.54, structlog 26, prometheus-client 0.26, OpenTelemetry SDK 1.45 with
-`opentelemetry-instrumentation-fastapi` 0.66b0. Settings themselves are in
+Applies to uvicorn 0.55, structlog 26, prometheus-client 0.26, OpenTelemetry SDK 1.45 with
+`opentelemetry-instrumentation-fastapi` 0.66b3. Settings themselves are in
 [pydantic-models](pydantic-models.md#settings).
 
 Contents: [Logging](#logging) · [Metrics](#metrics) · [Tracing](#tracing) ·
@@ -34,8 +34,19 @@ import logging.config
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "formatters": {"json": {"()": "pythonjsonlogger.json.JsonFormatter", "fmt": "%(asctime)s %(levelname)s %(name)s %(message)s"}},
-    "handlers": {"stdout": {"class": "logging.StreamHandler", "stream": "ext://sys.stdout", "formatter": "json"}},
+    "formatters": {
+        "json": {
+            "()": "pythonjsonlogger.json.JsonFormatter",
+            "fmt": "%(asctime)s %(levelname)s %(name)s %(message)s",
+        }
+    },
+    "handlers": {
+        "stdout": {
+            "class": "logging.StreamHandler",
+            "stream": "ext://sys.stdout",
+            "formatter": "json",
+        }
+    },
     "root": {"level": "INFO", "handlers": ["stdout"]},
     "loggers": {
         "uvicorn": {"handlers": ["stdout"], "level": "INFO", "propagate": False},
@@ -67,7 +78,8 @@ def configure_logging() -> None:
   value bound in the handler is not visible in a `BaseHTTPMiddleware` after `call_next`. uvicorn
   runs every request in a fresh task with its own context, so nothing leaks between requests
   there; in `ASGITransport` tests, or anywhere the app is awaited inside one long-lived task,
-  bound values **do** leak into the next request. Clear at the start of each request
+  bound values **do** leak into the next request, unless a `BaseHTTPMiddleware` runs the app in
+  its own child task. Clear at the start of each request
   (`clear_contextvars()`). Values bound inside a `def` handler or dependency are not visible
   afterwards ([fastapi-basics](fastapi-basics.md#context-variables-and-middleware)).
 - Never log request bodies or headers wholesale: `Authorization`, cookies, and the `422` echo of
@@ -81,7 +93,7 @@ def configure_logging() -> None:
   middleware, read it after `call_next`, with `scope.get("route")`; it stays absent for requests
   that match no route); inside a mounted app it is the inner path without the mount prefix
   (`scope["root_path"]`); and a prefix given to `include_router(router, prefix="/v1")` is **not**
-  part of it (FastAPI 0.142), so `/v1/items/1` and `/v2/items/2` are both recorded as
+  part of it (FastAPI 0.165), so `/v1/items/1` and `/v2/items/2` are both recorded as
   `/items/{item_id}`. A prefix declared on `APIRouter(prefix=...)` is included only for
   routes declared directly on that router; the prefix of a parent router that aggregates
   sub-routers with `include_router` is lost as well. Do not rely on `route.path` for versioned
@@ -112,26 +124,27 @@ def configure_logging() -> None:
 
 ## Tracing
 
-- **FastAPI 0.142 traces natively.** As soon as a real `TracerProvider` is set, the application
-  emits spans (`GET /path`, `fastapi.dependencies`, `fastapi.endpoint`, `fastapi.serialization`)
-  without any instrumentation package. With only `OTEL_EXPORTER_OTLP_ENDPOINT` set, FastAPI
-  creates a provider and a `BatchSpanProcessor(OTLPSpanExporter)` (and an OTLP metric reader,
-  also when tracing is off) at lifespan startup, per
-  worker, flushes it at lifespan shutdown and registers an `atexit` flush. It is configured
-  through `FastAPI(telemetry={...})`, a dict with the keys `tracing`, `metrics`, `logs`,
-  `operation_spans`, `auto_configure` (read `OTEL_EXPORTER_OTLP_*` and add exporters, default
-  `True` on 0.142, see the next point), `exclude`, and
-  `tracer_provider`/`meter_provider`/`logger_provider` to use explicit providers instead of the globals. `auto_configure: False` stops the automatic exporter
-  set-up; `OTEL_SDK_DISABLED=true` disables the SDK entirely, your own provider included; `telemetry={"tracing": False}` turns request spans off.
-  `auto_configure` adds its OTLP processor **on top of** whatever the provider already has, so a
-  process whose provider is configured elsewhere exports every span twice while
+- **FastAPI traces natively** (0.142, 0.162 and 0.165). As soon as a real `TracerProvider` is set, the
+  application emits spans (`GET /path`, `fastapi.dependencies`, `fastapi.endpoint`,
+  `fastapi.serialization`) without any instrumentation package. With only
+  `OTEL_EXPORTER_OTLP_ENDPOINT` set, FastAPI creates a provider and a
+  `BatchSpanProcessor(OTLPSpanExporter)` (and an OTLP metric reader, also when tracing is off) at
+  lifespan startup, per worker, flushes it at lifespan shutdown and registers an `atexit` flush. It
+  is configured through `FastAPI(telemetry={...})`, a dict with the keys `tracing`, `metrics`,
+  `logs`, `operation_spans`, `auto_configure` (read `OTEL_EXPORTER_OTLP_*` and add exporters,
+  default `True` on 0.142, see the next point), `exclude`, and
+  `tracer_provider`/`meter_provider`/`logger_provider` to use explicit providers instead of the
+  globals. `auto_configure: False` stops the automatic exporter set-up; `OTEL_SDK_DISABLED=true`
+  disables the SDK entirely, your own provider included; `telemetry={"tracing": False}` turns
+  request spans off. `auto_configure` adds its OTLP processor **on top of** whatever the provider
+  already has, so a process whose provider is configured elsewhere exports every span twice while
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set; pass `auto_configure: False` there.
 - **From FastAPI 0.143 the automatic exporter set-up is opt-in.** `auto_configure` defaults to
   `False` unless `FASTAPI_OTEL_AUTO_CONFIGURE=true` is set. With only `OTEL_EXPORTER_OTLP_ENDPOINT` set,
   0.143.0 exported nothing and logged nothing, where 0.142.4 exported traces and metrics. With the
   variable set to `true` (any case) it exported again; `1` exported nothing. Passing
-  `telemetry={"auto_configure": True}` enabled it without the variable. The double export of the
-  previous point then also requires one of the two.
+  `telemetry={"auto_configure": True}` enabled it without the variable. All of this held on
+  0.162.0 and 0.165.0. The double export of the previous point then also requires one of the two.
 - `opentelemetry-instrumentation-fastapi` (`FastAPIInstrumentor.instrument_app`) is optional on
   0.142+; native tracing switches itself off when the contrib middleware is present. Where it is
   used, call it in the factory before the application handles its first event: called from
@@ -159,23 +172,28 @@ def configure_logging() -> None:
   and dependency-free so it reflects the process, not the pool.
 - A database error that escapes a health handler is a `500`, not a `503`, and it arrives when the
   driver gives up. Measured under uvicorn with a `SELECT 1` through the session dependency: closed
-  port `500` at once, black-holed host `500` after 60 s (asyncpg 0.31's connect timeout), exhausted
-  pool `500` after 30 s (`pool_timeout`; `pool_size=1, max_overflow=0`; SQLite, and PostgreSQL 17
-  at 30.02 s), and a server that accepts the connection and then stops answering: on a pooled
+  port `500` at once, black-holed host `500` after 60 s (asyncpg's connect timeout, 0.31 and 0.32),
+  exhausted pool `500` after 30 s (`pool_timeout`; `pool_size=1, max_overflow=0`; SQLite, and
+  PostgreSQL 17 at 30.01-30.02 s), and a server that accepts the connection and then stops answering: on a pooled
   connection no response at all (300 s against a fake server; until the server resumed against a
   paused PostgreSQL 17), while a new connect to it fails with `500` after asyncpg's 60 s connect
   timeout.
-- `asyncio.timeout` around the check does not bound a stall on an established connection, and
-  neither do asyncpg's `timeout` and `command_timeout` in `connect_args`: no response in 15 s
-  against the fake server and in 60 s against a paused PostgreSQL 17, on both event loops. The
-  cancelled check waits in asyncpg's `Connection.close()`, which SQLAlchemy awaits to clean up
-  (`timeout=2`) and which first awaits the server's reply to its cancel request (from source); a
-  server that does not process the cancel request never answers it. A stalled new connect is
-  bounded (`503` at 2.0 s), and so is a live but slow server: with the check's table locked,
-  `asyncio.timeout(2)` answered `503` and `command_timeout=2` answered `500` at 2.0-2.1 s, because
-  PostgreSQL answers the cancel request (the connection is then closed, not returned to the pool).
-  Run the check in a task the app owns and wait on `asyncio.shield(task)`; the timeout then
-  cancels the wait, not the check:
+- Whether `asyncio.timeout` around the check bounds a stall on an established connection depends
+  on the asyncpg version. With asyncpg 0.31 (SQLAlchemy 2.1.6 or 2.1.9) it does not, and neither
+  does `command_timeout` in `connect_args`: no response in 15 s against the fake server and in
+  25-60 s against a paused PostgreSQL 17, on both event loops. The cancelled check waits in
+  asyncpg's `Connection.close()`, which SQLAlchemy awaits to clean up (`timeout=2`) and which
+  first awaits the server's reply to its cancel request (from source); a server that does not
+  process the cancel request never answers it. asyncpg 0.32 bounds that wait: against a paused
+  PostgreSQL 17, `asyncio.timeout(2)` answered `503` and `command_timeout=2` answered `500` after
+  4.0 s, the timeout plus SQLAlchemy's 2 s cleanup (both event loops; the fake server was not
+  re-run). asyncpg's connect `timeout` bounds neither version's stall (no response in 63 s). A
+  stalled new connect is bounded (`503` at 2.0 s), and so is a live but slow server: with the
+  check's table locked, `asyncio.timeout(2)` answered `503` and `command_timeout=2` answered `500`
+  at 2.0-2.1 s, because PostgreSQL answers the cancel request (the connection is then closed, not
+  returned to the pool). Run the check in a task the app owns and wait on `asyncio.shield(task)`;
+  the timeout then cancels the wait, not the check, and the probe gets its answer at the timeout
+  on either asyncpg version:
 
 ```python
 import asyncio
@@ -245,14 +263,14 @@ async def readyz(request: Request, response: Response) -> dict[str, str]:
 
 - With this handler the stalled, closed, black-holed and exhausted-pool cases answered `503` within
   2 s on asyncio and uvloop, also to 20 concurrent probes; the pool served the next check, and
-  shutdown on SIGTERM took about 0.2 s (1.4-1.6 s with a probe in flight). Measured against a fake
+  shutdown on SIGTERM took about 0.2 s (1.4-1.7 s with a probe in flight). Measured against a fake
   server that speaks the PostgreSQL handshake and then stays silent, against a paused
   PostgreSQL 17, and against a black-holed address (connects stuck in `SYN_SENT` for 200 s: every
   probe `503` in 2 s, two checks and two sockets held), with the same results. Without the
   handler, a probe in flight against the black-holed host also holds shutdown: SIGTERM took
   59.6 s, until asyncpg's connect timeout ended the request with a `500`.
 - Join only a recent check. A joined check has no bound of its own, and one stuck on a dead socket
-  ends only when the socket does (asyncpg 0.31 sets no TCP keepalive, from source). Joining any
+  ends only when the socket does (asyncpg 0.31 and 0.32 set no TCP keepalive, from source). Joining any
   running check kept every probe at `503` for 30 s after the database was back (SQLite simulation:
   only the first connect hangs); with the window, a new check started after 5 s and answered
   `200`. Against a server that stays silent the handler held two checks and two connections, not
@@ -262,14 +280,15 @@ async def readyz(request: Request, response: Response) -> dict[str, str]:
   two connects that hung through an 8 s outage kept all 37 probes at `503` for 45 s after it
   ended, and only a process restart (a deploy, or one your alerting triggers; the dependency-free
   `/livez` does not fail) answered `200`. A real PostgreSQL 17 ended the stuck checks itself:
-  after an 8 s `docker pause` the first probe after unpause was `200`; after the container was
+  after an 8 s or a 63 s `docker pause` the first probe after unpause was `200`; after the container was
   removed and recreated, `200` came within 0.5 s of it accepting connections; after a healed
   network partition the next probe was `200` (the stuck check ended 0.5-5 s after the heal).
 - Do not cancel a stuck check to replace it: after one cancel it waited in SQLAlchemy's shielded
   close, after a second the task ended but the server still saw the connection open a second
   later, and SQLAlchemy logged two tracebacks at `ERROR`.
-- Return `False` from the check instead of raising. On Python 3.14 a shielded check that fails
-  after its probes stopped waiting is logged at `ERROR` ("exception in shielded future"): once per
+- Return `False` from the check instead of raising. On Python 3.14 and 3.15 a shielded check
+  that fails after its probes stopped waiting is logged at `ERROR` as `Task exception was never
+  retrieved` when the task is released (at once when a done callback drops it): once per
   60 s check against a black-holed host; none with the `bool` check.
 - A refused asyncpg connection escapes as the builtin `ConnectionRefusedError`, not as a
   SQLAlchemy error, so `except SQLAlchemyError` alone still gives `500`.
@@ -298,7 +317,7 @@ async def readyz(request: Request, response: Response) -> dict[str, str]:
 - Agent labels metrics with `request.url.path` - unbounded series.
 - Agent runs `--workers 2` with the default registry - metrics alternate between processes.
 - Agent alerts on a counter that no request has touched yet - the series does not exist.
-- Agent sets a tracer provider on FastAPI 0.142 and also adds `FastAPIInstrumentor` - native tracing turns itself off, so the `fastapi.dependencies`/`fastapi.endpoint`/`fastapi.serialization` spans disappear.
+- Agent sets a tracer provider on FastAPI 0.165 and also adds `FastAPIInstrumentor` - native tracing turns itself off, so the `fastapi.dependencies`/`fastapi.endpoint`/`fastapi.serialization` spans disappear.
 - Agent calls `instrument_app` inside `lifespan` - it does nothing, silently.
 - Agent instruments FastAPI without setting a tracer provider - no spans, no error.
 - Agent uses `SimpleSpanProcessor` in a service - an export per span on the request path.
@@ -306,7 +325,7 @@ async def readyz(request: Request, response: Response) -> dict[str, str]:
 - Agent makes readiness depend on the database - every replica goes unready together.
 - Agent writes the health endpoint as a `def` - it queues behind slow threadpool work.
 - Agent lets a database error escape a health check - `500` instead of `503`, after 60 s (black-holed host), 30 s (exhausted pool) or never (a pooled connection to a server that stops answering; a new connect to it is `500` after 60 s).
-- Agent bounds a readiness query with `asyncio.timeout` or asyncpg's `command_timeout` - a server that stops answering mid-query on an established connection still hangs the check (a live but slow server is bounded: it answers the cancel request); wait on a shielded task the app owns.
+- Agent bounds a readiness query with `asyncio.timeout` or asyncpg's `command_timeout` on asyncpg 0.31 or older - a server that stops answering mid-query on an established connection still hangs the check (a live but slow server is bounded: it answers the cancel request; asyncpg 0.32 bounds both cases, at the timeout plus 2 s); wait on a shielded task the app owns.
 - Agent lets every readiness probe join the running check - one check stuck on a dead socket keeps readiness at `503` after the database is back; join only a recent check.
 - Agent catches only `SQLAlchemyError` in a readiness check - a refused asyncpg connection is a builtin `ConnectionRefusedError`; still `500`.
 

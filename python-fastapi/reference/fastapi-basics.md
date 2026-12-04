@@ -1,6 +1,6 @@
 # FastAPI basics: app, dependencies, routing, threads
 
-Applies to FastAPI 0.142 on Starlette 1.7 and Python 3.14. Statements tagged with a version were
+Applies to FastAPI 0.165 on Starlette 1.10 and Python 3.15. Statements tagged with a version were
 observed on that version; re-check them when the project is on an older release.
 
 Contents: [Application and lifespan](#application-and-lifespan) · [Dependencies](#dependencies) ·
@@ -50,10 +50,10 @@ def create_app() -> FastAPI:
   router has no application of its own.
 - **`lifespan` and `@app.on_event` do not combine.** When `lifespan=` is passed, handlers registered
   with `@app.on_event("startup")`/`("shutdown")` are never called, with no error or warning about
-  it (FastAPI 0.142). Handlers registered on an included `APIRouter` (`@router.on_event`) still
+  it (FastAPI 0.165). Handlers registered on an included `APIRouter` (`@router.on_event`) still
   run, so a half-migrated application runs some of its startup code and not the rest. Without
   `lifespan`, `@app.on_event` handlers run once, but `@router.on_event` handlers of an included
-  router run **twice** per startup and shutdown (FastAPI 0.142). The deprecation warning is
+  router run **twice** per startup and shutdown (FastAPI 0.165). The deprecation warning is
   visible under pytest but not in the log of `uvicorn module:app`. Move every handler into
   `lifespan` when migrating.
 - Lifespan runs once **per process**. With several workers, each worker has its own clients, caches
@@ -107,11 +107,17 @@ async def me(user: CurrentUser) -> dict[str, str]:
   also when the route itself is `async def`. Keep dependencies that do no blocking I/O `async def`.
 - Things read at import time (`settings = get_settings()` at module level, a module-level client)
   cannot be replaced through `app.dependency_overrides`. Read them through a dependency.
+- `Depends(dep, max_concurrency=n)` (FastAPI 0.163+) limits concurrent calls per worker process,
+  and the limit belongs to the `Depends(...)` object, not to the function: the same function
+  declared inline in two routes with `max_concurrency=1` ran in both at once, while two routes
+  sharing one `Annotated` alias ran one after the other. A `yield` dependency holds its slot until
+  its exit code has run, so a request that declares the same limited `yield` dependency twice with
+  `use_cache=False` and a limit of 1 waits for itself: no response after 4 s (FastAPI 0.165).
 
 ### Dependencies with `yield`
 
 Code after the `yield` runs **after the response has been sent and after background tasks**
-(default `scope="request"`, FastAPI 0.142):
+(default `scope="request"`, FastAPI 0.165):
 
 ```text
 dependency enter -> handler returns -> response sent -> background tasks -> dependency exit
@@ -139,7 +145,7 @@ Consequences:
   with `database is locked` after 5 s until then. A body that calls `await session.commit()` itself
   persists and returns the connection (SQLAlchemy 2.1, aiosqlite).
 - A default-scope dependency with `yield` cannot depend on a `scope="function"` one: the route
-  definition raises `DependencyScopeError` (FastAPI 0.142). A plain dependency without `yield` (a
+  definition raises `DependencyScopeError` (FastAPI 0.165). A plain dependency without `yield` (a
   repository factory) can, and the check does not look through it: a request-scoped `yield`
   dependency that reaches the function-scoped session that way starts fine, and its exit code runs
   after the session is already closed.
@@ -195,6 +201,15 @@ Session and transaction rules are in [sqlalchemy-async](sqlalchemy-async.md#tran
   run for the middleware deadline. An `asyncio.timeout` inside the handler arrives as `TimeoutError`
   and does run it, with the same result. Without the `async with`, close
   the session in `finally`. A client disconnect does not cancel such a handler: it ran on and committed.
+- A request deadline does not bound the exit code. From FastAPI 0.162.7 the code after `yield` is
+  shielded from a cancellation that arrived before it started: with a 0.5 s deadline in middleware
+  that fires while the handler runs and an exit code that awaits 2 s, the deadline's `504` left
+  after 2.5 s, under `asyncio.timeout` and AnyIO `move_on_after` alike (FastAPI 0.165, asyncio and
+  uvloop; on 0.162.0 the AnyIO deadline cut the exit code at 0.5 s with `CancelledError`). A
+  deadline that fires while the exit code already runs differs by kind: AnyIO `move_on_after` still
+  waits for it, but `asyncio.timeout` cancels it there (`CancelledError` in the exit code, response
+  at the deadline; FastAPI 0.165, both loops). A `def` dependency with `yield` now sees `CancelledError` there instead of
+  `GeneratorExit`. Keep exit code short.
 
 ## Routing
 
@@ -218,7 +233,7 @@ Session and transaction rules are in [sqlalchemy-async](sqlalchemy-async.md#tran
   vs `/items/{item_id}`), which metrics use as a label (a prefix on a parent router that aggregates
   sub-routers is lost either way)
   ([config-observability](config-observability.md#metrics)).
-- `app.frontend("/", directory="dist")` (FastAPI 0.142) serves a built frontend behind all API
+- `app.frontend("/", directory="dist")` (FastAPI 0.165) serves a built frontend behind all API
   routes, with an `index.html` fallback for any unknown `GET` whose `Accept` includes `text/html`.
   A browser opening a mistyped API URL therefore gets `200` and the app page; a client sending
   `application/json` or `*/*` gets `404`. Its default `fallback="auto"` prefers a `404.html` from
@@ -240,8 +255,8 @@ Session and transaction rules are in [sqlalchemy-async](sqlalchemy-async.md#tran
   (return annotation or `response_model=`; not with `response_model=None`): one that mutates is
   applied twice (`"Dr. Dr. Kim"`, a list appended twice), and an invariant check turns a mutated
   instance into a `500`. Field validators and `mode="before"` validators do not run again. Returned
-  dicts and ORM objects are validated (a dict's `after` validator ran once; Pydantic 2.13, FastAPI 0.142).
-- `ORJSONResponse` and `UJSONResponse` are deprecated (FastAPI 0.142); the first response through
+  dicts and ORM objects are validated (a dict's `after` validator ran once; Pydantic 2.14, FastAPI 0.165).
+- `ORJSONResponse` and `UJSONResponse` are deprecated (FastAPI 0.165); the first response through
   one logs a `FastAPIDeprecationWarning`, visible under `uvicorn module:app`. Any non-default
   `response_class` or `default_response_class` also skips FastAPI's direct Pydantic-to-JSON path
   (from source): with a return type, a `NaN` field is `null` by default but a `500` with
@@ -288,7 +303,7 @@ took 1.5 s in total (serialized), `time.sleep` in `def` 0.3 s, `await asyncio.sl
   be left bound to the dead loop, so later `async def` handlers fail too. Use
   `anyio.from_thread.run(coro_fn, *args)` instead: from a `def` handler or dependency it runs the
   coroutine on the application's loop. In a thread AnyIO did not start (your own
-  `ThreadPoolExecutor`) it raises `NoEventLoopError`. `asyncer.syncify` (asyncer 0.0.18) behaves the
+  `ThreadPoolExecutor`) it raises `NoEventLoopError`. `asyncer.syncify` (asyncer 0.0.18 and 0.0.20) behaves the
   same, except that `raise_sync_error=False` silently falls back to a new loop.
 - Calling an `async def` function without `await` creates a coroutine object and runs nothing.
   When the result is discarded, Python reports it only as a
@@ -303,7 +318,7 @@ took 1.5 s in total (serialized), `time.sleep` in `def` 0.3 s, `await asyncio.sl
   That includes the handler itself: a context variable set by a `def` dependency is unset in the
   handler that depends on it. Set request context in `async def` dependencies or middleware.
 - A value set inside the handler is not visible to a `BaseHTTPMiddleware` after `call_next`
-  (the handler runs in a separate task; verified on Starlette 1.7). A pure ASGI middleware does see
+  (the handler runs in a separate task; verified on Starlette 1.10). A pure ASGI middleware does see
   it. Prefer pure ASGI middleware when request-scoped context must flow both ways.
 - Background tasks see the context as it was at the end of an `async def` handler. Values set in a
   `def` handler or `def` dependency are not visible to them.
@@ -311,8 +326,8 @@ took 1.5 s in total (serialized), `time.sleep` in `def` 0.3 s, `await asyncio.sl
 ## Annotations
 
 FastAPI reads a handler's signature when the route decorator runs. Every type in a route or
-dependency signature must be resolvable at that moment. Lazy annotations (the default on Python
-3.14) do not change this: a model class defined **below** the handler that uses it is not found,
+dependency signature must be resolvable at that moment. Lazy annotations (the default from Python
+3.14, measured on 3.14 and 3.15) do not change this: a model class defined **below** the handler that uses it is not found,
 with or without the future import.
 
 Do not add `from __future__ import annotations` to modules that declare routes or dependencies
@@ -378,9 +393,11 @@ define models and dependency aliases at module level.
 - Agent wraps the app in `CORSMiddleware(app, ...)` and sets `dependency_overrides` on the wrapper - the wrapper has no such attribute; use the inner app.
 - Agent keeps state in module globals or `app.state` and deploys with several workers - each process has its own copy.
 - Agent adds `from __future__ import annotations` to a module with locally defined models or dependencies - body and dependencies become query parameters; startup succeeds.
-- Agent defines a model below the handler that uses it - the parameter becomes a query parameter (`422`), also on Python 3.14.
+- Agent defines a model below the handler that uses it - the parameter becomes a query parameter (`422`), also on Python 3.14 and 3.15.
 - Agent returns `JSONResponse(...)` from a handler with a response model - nothing is filtered or validated.
 - Agent reads a module-level `settings` object in handlers - `dependency_overrides` cannot replace it in tests.
+- Agent writes `Depends(get_db, max_concurrency=5)` inline in each route - every route gets its own limit of 5; share one `Annotated` alias.
+- Agent relies on a middleware deadline to bound a slow `yield` dependency cleanup - from FastAPI 0.162.7 a deadline that fired during the handler waits for the cleanup; an `asyncio.timeout` that fires during the cleanup cuts it off instead.
 
 ## Official sources
 

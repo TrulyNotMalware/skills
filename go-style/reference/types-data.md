@@ -1,6 +1,6 @@
 # Types, slices, maps, strings, numbers, time and JSON
 
-Applies to Go 1.27.1 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
+Applies to Go 1.27.4 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
 ([tags and labels](versions-tools.md#reported-by-vocabulary)). These produce a plausible value: a
 JSON document missing a field, two slices sharing memory, a time nine hours off.
 
@@ -161,7 +161,8 @@ Contents: [Interfaces and embedding](#interfaces-and-embedding) · [Slices](#sli
   `5 * time.Second`, or `time.Duration(n) * time.Second` for an `int` (`n * time.Second` does not
   compile). Reported by: `staticcheck SA1004` for small untyped literals only; a named constant or
   `time.Duration(secs)`: none. Do not put the unit in a `time.Duration` name (`TimeoutSecs`:
-  `staticcheck ST1011`).
+  `staticcheck ST1011` for variables, fields and parameters; `golangci:revive time-naming
+  (opt-in)` only for `var` declarations, package-level or local, not fields, parameters or `:=`).
 - **`==` on `time.Time` compares the monotonic reading and the location.** For `t := time.Now()`,
   `t == t.Round(0)`, `t == t.In(time.UTC)` and `Parse(Format(t)) == t` are all false; `Equal` is
   true. The same applies to struct `==`, `reflect.DeepEqual` and map keys: normalise keys with
@@ -191,7 +192,7 @@ Contents: [Interfaces and embedding](#interfaces-and-embedding) · [Slices](#sli
   Reported by: none — test or review; run the test under two `TZ` values.
 - **`time.Parse(time.RFC3339, s)` and `json.Unmarshal` into a `time.Time` accept the offsets
   `+24:00` and `+23:60`; `Time.MarshalJSON` and `MarshalText` then fail with `timezone hour outside
-  of range [0,23]`** (go1.26.1, 1.26.8 and 1.27.1; strict RFC 3339 parsing is disabled in
+  of range [0,23]`** (go1.26.1, 1.26.8, 1.26.11, 1.27.1 and 1.27.4; strict RFC 3339 parsing is disabled in
   `time/format_rfc3339.go`, go.dev/issue/54580). A program that re-encodes what it parsed fails at
   output, with no line number, and only when such a value is encoded (the minimum or maximum of a
   range, say); `2026-01-01T1:00:00Z` (one-digit hour) and `00:00:00,5Z` (comma fraction) pass all

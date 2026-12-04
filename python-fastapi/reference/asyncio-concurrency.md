@@ -1,12 +1,12 @@
 # asyncio in a FastAPI service
 
-Applies to Python 3.14 asyncio and uvicorn 0.54. The event loop runs one coroutine at a time; a
+Applies to Python 3.15 asyncio (3.14 alike) and uvicorn 0.55. The event loop runs one coroutine at a time; a
 coroutine gives up control only at an `await` that actually suspends. Everything below follows from
 that and from the fact that asyncio reports many failures only through the log.
 
 Contents: [Tasks and ownership](#tasks-and-ownership) · [Cancellation](#cancellation) ·
 [Timeouts](#timeouts) · [Running things concurrently](#running-things-concurrently) ·
-[Threads](#threads) · [Loop API on Python 3.14](#loop-api-on-python-314) · [Gotchas](#gotchas)
+[Threads](#threads) · [Loop API on Python 3.14 and 3.15](#loop-api-on-python-314-and-315) · [Gotchas](#gotchas)
 
 ## Tasks and ownership
 
@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, TaskOwner]]:
   error.
 - **At server shutdown under SIGTERM (Docker, Kubernetes, `--workers`), tasks that nobody awaits
   are dropped without being cancelled**: no `CancelledError` is delivered and `finally` blocks do
-  not run (uvicorn 0.54). A task started in `lifespan` and still running when the shutdown code
+  not run (uvicorn 0.54 and 0.55). A task started in `lifespan` and still running when the shutdown code
   after the `yield` runs is simply gone afterwards. Under Ctrl+C (SIGINT) in local development,
   `asyncio.run()` cleanup cancels the remaining tasks **after** the lifespan shutdown code, so
   `finally` runs and the bug is invisible locally. Cancel and await your tasks in the shutdown
@@ -199,13 +199,14 @@ async def bounded_map[T, R](
   uncontended and fail only under contention, with
   `RuntimeError: ... is bound to a different event loop`.
 
-## Loop API on Python 3.14
+## Loop API on Python 3.14 and 3.15
 
 - `asyncio.get_event_loop()` with no running loop and no loop set through
   `asyncio.set_event_loop()` raises `RuntimeError: There is no current event loop` (it no longer
-  creates one). Libraries that still call it at start-up fail on 3.14. Use `asyncio.run(...)` at
+  creates one). Libraries that still call it at start-up fail on 3.14 and 3.15. Use `asyncio.run(...)` at
   the top level and `asyncio.get_running_loop()` inside coroutines.
-- `asyncio.get_event_loop_policy()` and the policy system are deprecated. Configure uvloop through
+- `asyncio.get_event_loop_policy()` and the policy system are deprecated (`DeprecationWarning`, slated
+  for removal in Python 3.16). Configure uvloop through
   the server (`uvicorn --loop uvloop`), not by installing a policy.
 - `asyncio.run()` inside a running loop raises `RuntimeError`; the coroutine passed to it is never
   awaited.

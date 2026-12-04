@@ -1,6 +1,6 @@
 # Error responses and exception handlers
 
-Applies to FastAPI 0.142 on Starlette 1.7. FastAPI has no built-in RFC 9457 problem details; the
+Applies to FastAPI 0.165 on Starlette 1.10. FastAPI has no built-in RFC 9457 problem details; the
 default error body is `{"detail": ...}` for `HTTPException` and `{"detail": [...]}` for validation
 errors. Whatever shape the project uses, the rules below decide whether an error reaches the
 client in that shape at all.
@@ -41,7 +41,9 @@ def create_app() -> FastAPI:
         if not is_body_allowed_for_status_code(exc.status_code):
             return Response(status_code=exc.status_code, headers=exc.headers)
         return JSONResponse(
-            {"code": "http_error", "message": exc.detail}, status_code=exc.status_code, headers=exc.headers
+            {"code": "http_error", "message": exc.detail},
+            status_code=exc.status_code,
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)

@@ -1,6 +1,6 @@
 # Idioms and silent pitfalls
 
-Applies to Python 3.14 and ruff 0.16. Each pitfall names what reports it: a ruff rule, mypy, or
+Applies to Python 3.15 and ruff 0.17. Each pitfall names what reports it: a ruff rule, mypy, or
 **nothing**. The ones marked "nothing" need review and tests, because the code runs and returns
 a plausible value.
 
@@ -129,7 +129,7 @@ def pairs(names: list[str], ages: list[int]) -> dict[str, int]:
   `rstrip(".csv")` is not reported.
 - Two string literals next to each other are joined: `["a", "b" "c"]` has two elements. A missing
   comma in a list is therefore silent at runtime. ruff `ISC001` (one line) and `ISC004` (in a
-  collection) report it only until the file is rewritten (ruff 0.16): `ruff format` merges the pair
+  collection) report it only until the file is rewritten (ruff 0.17): `ruff format` merges the pair
   into one literal when it fits the line, `ruff check --fix` merges a one-line pair (the `ISC001`
   fix is safe), `--unsafe-fixes` wraps it in parentheses, and then nothing reports it. Read
   `ruff check` without `--fix` first ([structure](structure.md#tooling)).
@@ -146,17 +146,24 @@ def pairs(names: list[str], ages: list[int]) -> dict[str, int]:
   comparison with NaN written into it (`float("nan")`, `math.nan`), not one with a parsed value.
 - `datetime.now()` and `datetime.utcnow()` return naive values; `utcnow` is deprecated. Use
   `datetime.now(UTC)`. Comparing a naive with an aware value with `<` raises `TypeError`, but
-  `==` just returns `False`. ruff `DTZ` reports the naive constructors.
+  `==` just returns `False`. ruff `DTZ` reports the naive constructors once selected. The default
+  rule set of ruff 0.17 keeps only `utcnow` and `utcfromtimestamp` (`DTZ003`, `DTZ004`);
+  `datetime.now()`, `date.today()` and `datetime(...)` without `tzinfo` (`DTZ005`, `DTZ011`,
+  `DTZ001`), which the ruff 0.16 default set included, need `DTZ` selected.
 - Aware values in the **same** zone are compared and subtracted by their wall-clock fields. The
   two `01:30` of a daylight-saving change in `ZoneInfo("America/New_York")` (`fold=0` and
   `fold=1`) are equal and zero seconds apart, although they are one hour apart in UTC. Convert
   to UTC before comparing instants or measuring elapsed time; keep zone-local values for
   calendar arithmetic and display.
 - `time.monotonic()` for measuring durations; wall-clock time can jump.
-- `open()` and `Path.read_text()` without `encoding=` use the locale's encoding on Python 3.14,
-  so the same file reads differently on Windows or under a non-UTF-8 locale. Always pass `encoding="utf-8"`. ruff
-  reports it only in preview (`PLW1514`); `python -X warn_default_encoding` reports it at
-  runtime.
+- `open()` and `Path.read_text()` without `encoding=` read UTF-8 on Python 3.15, where UTF-8 mode
+  is the default (PEP 686), but use the locale's encoding whenever UTF-8 mode is off: by default
+  on 3.14 and earlier (unless `PYTHONUTF8=1` or `-X utf8` turns it on), and on 3.15 with
+  `PYTHONUTF8=0` or `-X utf8=0`. The same file then reads differently on
+  Windows, under a non-UTF-8 locale, or on another interpreter. Always pass `encoding="utf-8"`
+  (`encoding="locale"` when the locale's encoding is really meant). ruff reports it only in preview
+  (`PLW1514`), at any `target-version`; `python -X warn_default_encoding` reports it at runtime,
+  also on 3.15.
 - `hash()` of a `str` differs between processes. Do not persist it, send it to another process,
   or rely on the iteration order of a `set` of strings; use `hashlib` and `sorted`.
 - `json.dumps` turns non-string keys into strings (`{1: "a"}` comes back as `{"1": "a"}`) and
@@ -202,13 +209,13 @@ def parse_port(raw: str) -> int:
 - Translate with `raise NewError(...) from exc` so the original traceback stays attached. ruff
   `B904`. Re-raise unchanged with a bare `raise`.
 - `return` (or `break`) inside `finally` swallows the exception in flight and overrides the
-  value returned from `try`. Python 3.14 emits a `SyntaxWarning`; ruff `B012`.
+  value returned from `try`. Python 3.14 and later emit a `SyntaxWarning`; ruff `B012`.
 - `assert` is removed under `python -O`. Use it for tests and internal invariants, never to
   validate input or permissions.
-- Python 3.14 accepts `except ValueError, TypeError:` without parentheses. It means "either of
-  them", not the Python 2 "as"; with `as exc` the parentheses are still required. `ruff format`
-  removes the parentheses when `target-version` is `py314`, so a project that must also run on
-  older versions sets a lower `target-version`.
+- Python 3.14 and later accept `except ValueError, TypeError:` without parentheses. It means
+  "either of them", not the Python 2 "as"; with `as exc` the parentheses are still required.
+  `ruff format` removes the parentheses when `target-version` is `py314` or later, so a project
+  that must also run on older versions sets a lower `target-version`.
 
 ## Resources and processes
 
@@ -219,8 +226,8 @@ def parse_port(raw: str) -> int:
 - A list of arguments prevents shell injection, not option injection: an outside value that starts
   with `-` is read as an option (given `--output=x.txt` as a path, `git diff --no-index` writes
   `x.txt`). Put `--` before positional arguments when the command supports it, or reject values
-  that start with `-`. **Nothing** reports it; ruff `S603` flags every call alike, with or without
-  `--`.
+  that start with `-`. **Nothing** reports it; ruff `S603` flags every call whose arguments are not
+  all literals alike, with or without `--`, and skips a call written entirely with literals.
 - Open files, locks, sockets and temporary directories with `with`. ruff `SIM115` reports an
   `open()` outside one.
 - In a `@contextmanager` (or `@asynccontextmanager`) generator, code after a `yield` that is not
@@ -275,7 +282,7 @@ def transaction(conn: Connection) -> Generator[Connection]:
 - Agent reads a flag with `bool(os.environ.get("DEBUG"))` - `"false"` and `"0"` are `True`.
 - Agent stores money in `float` - sums drift and `round` rounds half to even.
 - Agent uses `datetime.now()` for a stored timestamp - a naive value in the server's local time.
-- Agent opens a text file without `encoding=` - breaks on Windows or under a non-UTF-8 locale.
+- Agent opens a text file without `encoding=` - with UTF-8 mode off (the default before Python 3.15), it reads with the locale's encoding and breaks on Windows or under a non-UTF-8 locale.
 - Agent catches `Exception` and logs "failed" - the cause and the traceback are gone; use `logger.exception` or re-raise.
 - Agent validates input with `assert` - the check disappears under `-O`.
 - Agent runs `subprocess.run(cmd)` and continues - a failed command goes unnoticed without `check=True`.
@@ -291,6 +298,6 @@ def transaction(conn: Connection) -> Generator[Connection]:
 
 ## Official sources
 
-- [Python tutorial: more on defining functions](https://docs.python.org/3.14/tutorial/controlflow.html#more-on-defining-functions)
-- [What's new in Python 3.14](https://docs.python.org/3.14/whatsnew/3.14.html)
+- [Python tutorial: more on defining functions](https://docs.python.org/3.15/tutorial/controlflow.html#more-on-defining-functions)
+- [What's new in Python 3.15](https://docs.python.org/3.15/whatsnew/3.15.html), [What's new in Python 3.14](https://docs.python.org/3.14/whatsnew/3.14.html)
 - [ruff: flake8-bugbear (B)](https://docs.astral.sh/ruff/rules/#flake8-bugbear-b)

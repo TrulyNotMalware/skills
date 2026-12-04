@@ -1,11 +1,10 @@
 # Redis with go-redis
 
-Applies to the Go 1.27.1 toolchain with a go.mod `go` line of 1.26.0 or later (go-redis declares
-it) and go-redis v9.23.0 unless a rule carries a version tag. Measured against Redis Cluster 8.10
-(6 nodes) through `redis.ClusterClient`. These mistakes surface as a miss that is really an error,
-a deadline that is not enforced, a key that never expires and a command that fails only on the
-cluster, none of which shows in a test against one healthy node: test a deadline shorter than the
-command, an exhausted pool and keys in different slots.
+Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later (go-redis declares
+it) and go-redis v9.24.1 unless a rule carries a version tag. Measured against Redis Cluster 8.10 (6 nodes) through `redis.ClusterClient`. These mistakes
+surface as a miss that is really an error, a deadline that is not enforced, a key that never expires
+and a command that fails only on the cluster, none of which shows in a test against one healthy
+node: test a deadline shorter than the command, an exhausted pool and keys in different slots.
 
 Contents: [Redis client and redis.Nil](#redis-client-and-redisnil) · [Deadlines and the pool](#deadlines-and-the-pool) ·
 [TTLs and locks](#ttls-and-locks) · [Cluster slots](#cluster-slots) · [Gotchas](#gotchas)
@@ -61,27 +60,29 @@ Defaults with only `Addrs` and credentials, at GOMAXPROCS 8: dial, read and writ
 
 | `ContextTimeoutEnabled` | ctx | Returned after | Error | `errors.Is(err, context.DeadlineExceeded)` | Connection |
 |---|---|---|---|---|---|
-| false (default) | 300 ms timeout | 5.1 s | `redis: nil` | false | reused |
-| false | canceled at 300 ms | 5.04 s | `redis: nil` | false | reused |
-| true | 300 ms timeout | **300 ms** | `read tcp …: i/o timeout` (`net.Error`, `Timeout()` true) | **false** | discarded |
-| true | canceled at 300 ms | **5.06 s** | `redis: nil` | false | reused |
+| false (default) | 300 ms timeout | 5.02 s | `redis: nil` | false | reused |
+| false | canceled at 300 ms | 5.07 s | `redis: nil` | false | reused |
+| true | 300 ms timeout | **300 ms** | `context deadline exceeded: read tcp …: i/o timeout` (also a `net.Error`, `Timeout()` true) | true `(go-redis ≥9.24)`; false on v9.23 | discarded |
+| true | canceled at 300 ms | **5.05 s** | `redis: nil` | false | reused |
 | either | canceled before the call | at once | `context canceled` | — | — |
 
 - **A ctx deadline becomes a socket deadline, and only with `ContextTimeoutEnabled`** (go-redis
-  v9.23.0): the earlier of the deadline and now + read timeout; nothing watches `ctx.Done()` during
-  a read (source). A cancel at shutdown does not interrupt a blocked command, and a deadline
-  surfaces as a network timeout: test `errors.AsType[net.Error]` and `Timeout()`. A blocking
-  command's socket deadline is its own timeout + 10 s (source); with the client above, `BLPOP` 3 s
-  under a 200 ms ctx returned `i/o timeout` after 200 ms. Reported by: none — test or review.
+  v9.24.1): the earlier of the deadline and now + read timeout; nothing watches `ctx.Done()` during
+  a read (source). A cancel at shutdown does not interrupt a blocked command. The deadline error
+  matches `errors.Is(err, context.DeadlineExceeded)` `(go-redis ≥9.24)`; on v9.23.0 it was only a
+  network timeout, so code that must run on both tests `errors.AsType[net.Error]` and `Timeout()`,
+  which both match. A blocking command's socket deadline is its own timeout + 10 s (source); with
+  the client above, `BLPOP` 3 s under a 200 ms ctx returned `context deadline exceeded: … i/o
+  timeout` after 200 ms. Reported by: none — test or review.
 - **`ClusterClient` repeats a pool timeout `MaxRedirects` + 1 times.** `PoolSize` 2, two 4 s `BLPOP`s
   holding both connections of a node, then a `GET` on the same slot:
 
   | `PoolTimeout` | `MaxRedirects` | `GET` ctx | Result | After | `PoolStats().Timeouts` |
   |---|---|---|---|---|---|
-  | default (6 s per node) | default 3 | none | waited for a `BLPOP` to end, `redis: nil` | 3.86 s | 0 |
+  | default (6 s per node) | default 3 | none | waited for a `BLPOP` to end, `redis: nil` | 3.96–3.99 s | 0 |
   | 500 ms | -1 (no retries) | none | `redis: connection pool timeout` | 500 ms | 1 |
-  | 500 ms | 1 | none | `redis: connection pool timeout` | 1.02 s | 2 |
-  | 500 ms | 0 (= 3) | none | `redis: connection pool timeout` | **2.09 s** | 4 |
+  | 500 ms | 1 | none | `redis: connection pool timeout` | 1.02–1.03 s | 2 |
+  | 500 ms | 0 (= 3) | none | `redis: connection pool timeout` | **2.09–2.15 s** | 4 |
   | default | default | 1 s timeout, `ContextTimeoutEnabled` false or true | `context deadline exceeded` | 1 s | 0 |
 
   The pool wait honours the ctx in both settings, and there the error is `context deadline
@@ -96,8 +97,8 @@ Defaults with only `Addrs` and credentials, at GOMAXPROCS 8: dial, read and writ
 - **`TTL` returns the sentinels as nanoseconds**: -1 ns no expiry, -2 ns missing key; compare with
   `-1` and `-2`, not `-time.Second`. Reported by: none — test or review.
 - **`Expire` rounds a sub-second duration up to 1 s** with a log line (`… truncating to 1s`; PTTL
-  996 ms) and drops the fraction of longer ones (`dur / time.Second`, source). `Set` with 500 ms
-  sends `PX` (PTTL 495 ms); use `PExpire`. Reported by: none — test or review.
+  999 ms) and drops the fraction of longer ones (2.5 s → PTTL 2 s; `dur / time.Second`, source).
+  `Set` with 500 ms sends `PX` (PTTL 500 ms); use `PExpire`. Reported by: none — test or review.
 - **A lock released with `DEL` can release someone else's**: A's `SetNX` (A's token, 1 s TTL)
   expired while A worked 1.2 s, B's `SetNX` succeeded, A's `Del` removed B's lock. Reported by: none — test
   or review. Release by token:
@@ -141,7 +142,7 @@ refused A's), or a conditional write such as a version column.
 ## Gotchas
 
 - Agent compares `err == redis.Nil` or reads `.Val()` - a wrapped miss becomes a failure, an error an empty string.
-- Agent sets a ctx deadline on go-redis without `ContextTimeoutEnabled` - the command runs to the read timeout; with it, a cancel still does not interrupt and the error is not `context.DeadlineExceeded`.
+- Agent sets a ctx deadline on go-redis without `ContextTimeoutEnabled` - the command runs to the read timeout; with it, a cancel still does not interrupt, and before v9.24 a deadline is not `context.DeadlineExceeded`.
 - Agent expects `PoolTimeout` to bound a `ClusterClient` call - it repeats `MaxRedirects` + 1 times.
 - Agent overwrites a key with `Set(ctx, k, v, 0)` or passes 500 ms to `Expire` - the TTL is gone, or is 1 s.
 - Agent releases a Redis lock with `DEL` - after the TTL it deletes the next owner's lock.
@@ -150,5 +151,5 @@ refused A's), or a conditional write such as a version column.
 
 ## Official sources
 
-- [go-redis v9.23.0](https://pkg.go.dev/github.com/redis/go-redis/v9@v9.23.0) and its [timeouts guide](https://redis.uptrace.dev/guide/go-redis-debugging.html#timeouts)
+- [go-redis v9.24.1](https://pkg.go.dev/github.com/redis/go-redis/v9@v9.24.1) ([release notes](https://github.com/redis/go-redis/blob/v9.24.1/RELEASE-NOTES.md)) and its [timeouts guide](https://redis.uptrace.dev/guide/go-redis-debugging.html#timeouts)
 - Redis [cluster specification: hash tags](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/#hash-tags), [SET](https://redis.io/docs/latest/commands/set/), [TTL](https://redis.io/docs/latest/commands/ttl/), [EXPIRE](https://redis.io/docs/latest/commands/expire/)

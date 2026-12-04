@@ -1,11 +1,13 @@
 # Testing services
 
 Applies to the Go 1.27.1 toolchain with a go.mod `go` line of 1.26.0 or later, go-cmp v0.7.0,
-goleak v1.3.0, testcontainers-go v0.44.0 and modernc.org/sqlite v1.60.1 unless a rule carries a
-version tag (tags and Reported-by labels as in the go-style skill, versions-tools). A recorder
-test passes on a handler the real server answers differently, a JSON test fails on formatting and
-passes on a lost digit, and a stuck test server hangs the package until `-timeout`. Table tests,
-helpers, `t.Context()`, the result cache and synctest basics: the go-style skill, testing.
+goleak v1.3.0, testcontainers-go v0.45.0 (compiled; run on v0.44.0) and modernc.org/sqlite v1.61.0
+unless a rule carries a version tag (tags and Reported-by labels as in the go-style skill,
+versions-tools). The [Fake time](#fake-time) rules were re-run on go1.27.4 and go1.26.11, the
+SQLite rows were last run on go1.27.3, the rest on go1.27.1 (not re-run). A recorder test passes on a handler the real
+server answers differently, a JSON test fails on formatting and passes on a lost digit, and a stuck
+test server hangs the package until `-timeout`. Table tests, helpers, `t.Context()`, the result
+cache and synctest basics: the go-style skill, testing.
 
 Contents: [The shape to aim for](#the-shape-to-aim-for) · [Recorder or server](#recorder-or-server) ·
 [Testing through the mux](#testing-through-the-mux) · [httptest.Server lifecycle](#httptestserver-lifecycle) ·
@@ -173,7 +175,7 @@ of a loopback client, so match `Timeout()`, not the message.
 
 - **`NewTestServer` in a go 1.26 module**: the 1.27 toolchain compiles it, but `go vet` and
   `go test` fail with `httptest.NewTestServer requires go1.27 or later (file is go1.26)` under a
-  `go 1.26.0` line (`module is go1.26` under `go 1.26`; `-vet=off` passes); go1.26.8 reports
+  `go 1.26.0` line (`module is go1.26` under `go 1.26`; `-vet=off` passes); go1.26.11 reports
   `undefined`. Below go 1.27, test timeouts in real time with `httptest.NewServer` outside a
   bubble. Reported by: `vet+test` (stdversion); `compiler` on a 1.26 toolchain.
 - **`httptest.NewServer` inside a bubble hangs until `-timeout`**: real network I/O does not count
@@ -186,7 +188,7 @@ of a loopback client, so match `Timeout()`, not the message.
 
 - **SQLite: a fresh file per test in `t.TempDir()`** with the production DSN and pool settings
   ([database-sql](database-sql.md) has the opener and the details). `":memory:"` is one database
-  per connection (modernc v1.60): sequential calls reuse one connection and work, but a held
+  per connection (modernc v1.61): sequential calls reuse one connection and work, but a held
   `db.Conn` or `Tx` sent the next query to an empty database (`no such table: items`), and 4
   parallel subtests failed that way in 20 to 30 of 40 per `-count=10` run, varying by run.
   `SetMaxOpenConns(1)` makes it consistent; a held `Conn` then blocks every other query. Reported
@@ -330,4 +332,4 @@ use `UseNumber` (go-style skill, types-data). Reported by: none — test or revi
 - Package [net/http/httptest](https://pkg.go.dev/net/http/httptest) (Server, NewTestServer, ResponseRecorder) and [Go 1.27 release notes](https://go.dev/doc/go1.27)
 - Package [testing/synctest](https://pkg.go.dev/testing/synctest), [cmd/go: testing flags](https://pkg.go.dev/cmd/go#hdr-Testing_flags) and the [Data Race Detector](https://go.dev/doc/articles/race_detector)
 - [goleak v1.3.0](https://pkg.go.dev/go.uber.org/goleak@v1.3.0), [go-cmp](https://pkg.go.dev/github.com/google/go-cmp/cmp) and [SQLite in-memory databases](https://www.sqlite.org/inmemorydb.html)
-- [testcontainers-go v0.44.0](https://pkg.go.dev/github.com/testcontainers/testcontainers-go@v0.44.0) and [its documentation](https://golang.testcontainers.org/)
+- [testcontainers-go v0.45.0](https://pkg.go.dev/github.com/testcontainers/testcontainers-go@v0.45.0) and [its documentation](https://golang.testcontainers.org/)

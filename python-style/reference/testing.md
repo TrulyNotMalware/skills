@@ -1,6 +1,6 @@
 # Testing with pytest and unittest.mock
 
-Applies to Python 3.14, pytest 9.1, ruff 0.16, mypy 2.3. Framework-free; for FastAPI clients,
+Applies to Python 3.15, pytest 9.2, ruff 0.17, mypy 2.4. Framework-free; for FastAPI clients,
 lifespan, async and database fixtures, see the testing reference of the python-fastapi skill. Most
 pitfalls here are reported by **nothing**: the test passes.
 
@@ -70,7 +70,7 @@ def test_pay_prints_nothing(
   `monkeypatch.setattr(sys, "stdout", buf)` is undone before the test body runs: the output goes to
   pytest and `buf` stays empty. An assertion that something was written fails, and passes under
   `-s`, so it looks flaky; an assertion that nothing was written (`buf.getvalue() == ""`) passes
-  with the bug present. The same with `--capture=fd` and `--capture=sys` (pytest 9.1).
+  with the bug present. The same with `--capture=fd` and `--capture=sys` (pytest 9.2).
   **Nothing** reports it.
 - Read output with `capsys.readouterr()`, as above. `capfd` also sees what a subprocess writes,
   which `capsys` misses. Redirecting inside the test body (`contextlib.redirect_stdout`) works too.
@@ -97,12 +97,12 @@ def test_pay_prints_nothing(
   swallows it (`AssertionError` is an `Exception`) and the test passes. ruff `BLE001` reports that
   handler when it passes, returns, stores the exception or logs it without the traceback, and not
   when it logs with `logger.exception` or `exc_info=True`, which swallows it all the same (ruff
-  0.16). Check afterwards with `mock.assert_not_called()` or `mock.call_count == 0`, which read the
+  0.17). Check afterwards with `mock.assert_not_called()` or `mock.call_count == 0`, which read the
   recorded calls.
 
 - `create_autospec(...)` is typed as returning `Any` (typeshed), so returning it straight from an
   annotated fixture or helper (`-> MagicMock`, `-> NonCallableMagicMock`, `-> PaymentClient`) is
-  mypy `no-any-return` under `strict` (mypy 2.3). Bind it to an annotated local first
+  mypy `no-any-return` under `strict` (mypy 2.4). Bind it to an annotated local first
   (`mock: MagicMock = create_autospec(PaymentClient, instance=True)` and `return mock`) or `cast`
   it. `MagicMock(spec=PaymentClient)` is typed `MagicMock` and passes as is, but checks only
   attribute names, not call signatures.
@@ -120,7 +120,7 @@ def test_pay_prints_nothing(
 
 This matters when the tests must run against the installed package rather than the source tree:
 a non-editable install, a compiled extension, files generated at build time. Measured with the
-package installed from a wheel and the source edited afterwards (pytest 9.1):
+package installed from a wheel and the source edited afterwards (pytest 9.2):
 
 | Layout | Run | Imports |
 |---|---|---|
@@ -141,12 +141,12 @@ package installed from a wheel and the source edited afterwards (pytest 9.1):
   `append`): pytest loads it as the top-level module `conftest` (its directory goes on
   `sys.path`), and the import creates a second module `tests.conftest` from the same file once the
   repository root is importable (`pythonpath = ["."]`, `python -m pytest`). The tests pass
-  (pytest 9.1; fixtures come from the copy pytest loaded); `--import-mode=importlib` and
+  (pytest 9.2; fixtures come from the copy pytest loaded); `--import-mode=importlib` and
   `consider_namespace_packages = true` load it once. mypy trips over the same layout on its own:
   checking `tests` as a directory without `explicit_package_bases`, it finds any module that
   another file imports as `tests.x` under two names (`x` and `tests.x`, `conftest` or a helper
   module alike), stops at `Source file found twice under different module names` and checks
-  nothing else (mypy 2.3); a single-file target passes. `tests/__init__.py` fixes both (with the
+  nothing else (mypy 2.4); a single-file target passes. `tests/__init__.py` fixes both (with the
   package at the repository root, `pytest` then imports the source tree, table above);
   `explicit_package_bases = true` fixes mypy only.
 
@@ -166,4 +166,4 @@ package installed from a wheel and the source edited afterwards (pytest 9.1):
 
 - [pytest: how to capture stdout/stderr output](https://docs.pytest.org/en/stable/how-to/capture-stdout-stderr.html)
 - [pytest: import mechanisms and sys.path](https://docs.pytest.org/en/stable/explanation/pythonpath.html), [pytest.approx](https://docs.pytest.org/en/stable/reference/reference.html#pytest-approx)
-- [unittest.mock: where to patch](https://docs.python.org/3.14/library/unittest.mock.html#where-to-patch)
+- [unittest.mock: where to patch](https://docs.python.org/3.15/library/unittest.mock.html#where-to-patch)

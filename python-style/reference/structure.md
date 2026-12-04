@@ -1,6 +1,6 @@
 # Naming, modules, errors, logging and tooling
 
-Applies to Python 3.14, ruff 0.16, mypy 2.3. Layout and formatting are the formatter's job
+Applies to Python 3.15, ruff 0.17, mypy 2.4. Layout and formatting are the formatter's job
 (`ruff format`); this file covers what a formatter cannot decide. The project's existing
 conventions win over everything here.
 
@@ -24,12 +24,20 @@ Contents: [Naming](#naming) Â· [Functions and classes](#functions-and-classes) Â
   `is_active`, `has_items`, `can_retry` for booleans.
 - **Do not shadow builtins**: `id`, `type`, `list`, `dict`, `input`, `filter`, `format`, `hash`,
   `max`, `min`. The builtin is gone for the rest of that scope. ruff `A001`, `A002`.
-- **Do not name a module after a standard-library or dependency module** (`random.py`,
-  `logging.py`, `queue.py`). Other imports of that name then get your file: `AttributeError:
-  module 'random' has no attribute 'randint'` (on Python 3.14 the message suggests renaming the
-  file). Modules the interpreter has already loaded at startup, such as `types`, are not
-  affected at runtime, but the name is still confusing. ruff `A005` reports the standard-library
-  names; nothing reports a dependency name.
+- **Do not give a module the name of any standard-library module** (`random.py`, `logging.py`,
+  `types.py`, `queue.py`) or of a dependency. Other imports of that name then get your file:
+  `AttributeError: module 'random' has no attribute 'randint'` (on Python 3.14 and 3.15 the message
+  suggests renaming the file). A `types.py` next to a script breaks even `import importlib.util`.
+  Only modules the interpreter loaded before it searched the script's directory escape, and that
+  set depends on the build and the site setup (`sitecustomize`, `.pth` files in site-packages),
+  not only on the version. In the builds measured (python.org 3.14, Homebrew 3.14 and 3.15),
+  `os`, `io`, `abc` and `codecs` were always preloaded, while `types`, `typing`, `enum`, `re`,
+  `functools` and `collections` were shadowed unless a `sitecustomize` or `.pth` file imported
+  them first (one `import re` in a `.pth` file preloads `re`, `enum`, `types`, `functools` and
+  `collections`, not `typing` or `random`). Do not rely on either. ruff `A005` reports a top-level
+  module with a standard-library name, and a nested one (`scripts/types.py`, which shadows for
+  scripts run from that directory) only with `lint.flake8-builtins.strict-checking = true`
+  (ruff 0.17); nothing reports a dependency name.
 - A name with a leading underscore is private to its module or class. Do not import or call it
   from elsewhere, and do not use double leading underscores (name mangling) for privacy.
 
@@ -82,6 +90,19 @@ def fetch(url: str, *, policy: RetryPolicy | None = None, verify_tls: bool = Tru
 - **No work at import time**: no network calls, file reads, environment parsing with side
   effects, or object construction that needs configuration. Importing a module must be safe in a
   test, a script and a worker alike. Put the work in a function and call it from `main()`.
+- **A `lazy` import skips the module's import-time work until the name is used (Python 3.15).**
+  `lazy import plugins`, a module listed in `__lazy_modules__`, and every eligible import under
+  `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all` load the module only when the imported name
+  is first used. A module imported for its side effect (handlers, models or signal receivers that
+  register themselves) then never runs, and the registry is silently empty; imports inside
+  `try`/`except` stay eager. ruff's `TC` fix at `target-version = "py315"` turns annotation-only
+  imports into `lazy from` imports, with the same effect on a module that also registers
+  something. Keep imports that exist for their side effects eager, with a comment, and list those
+  modules in `lint.flake8-type-checking.exempt-modules` (keep `"typing"` in the list): only that
+  stops the `TC` fix from removing the runtime import (ruff 0.17). `ban-lazy` alone is not enough:
+  with it, `TID254` reports a written `lazy` import of the module, but the `TC` fix moves the
+  import into a `TYPE_CHECKING` block instead, and the module still never runs. List the module
+  in both settings. **Nothing** finds the side-effect modules for you.
 - Scripts and entry points end with:
 
 ```python
@@ -120,7 +141,7 @@ if __name__ == "__main__":
 - Catch bare `Exception` only at an isolation boundary: one item of a batch, one message in a
   worker loop, the outermost frame of a thread. Record the failure with its traceback
   (`logger.exception(...)` or `exc_info=True`) and continue; everywhere else catch the specific
-  exception. ruff `BLE001` (ruff 0.16) accepts a handler that re-raises or logs with
+  exception. ruff `BLE001` (ruff 0.17) accepts a handler that re-raises or logs with
   `logger.exception` or `exc_info=True`, and reports one that only does `pass`, `continue` or
   stores the exception, or logs with `logger.error(...)` or `logger.warning("%s", e)` and no
   traceback. It also accepts a re-raise or log inside one `if` branch while the other branch
@@ -162,7 +183,7 @@ class RateLimitError(ApiError):
   Pass `stacklevel=2` (ruff `B028`), and use `FutureWarning`, shown by default, for a change end
   users must notice at runtime. mypy reports calls to `@deprecated` functions, typeshed's included
   (`datetime.utcnow`), only with the `deprecated` error code, which `strict` does not enable
-  (mypy 2.3); the configuration below enables it.
+  (mypy 2.4); the configuration below enables it.
 - The details are in [idioms](idioms.md#exceptions).
 
 ## Logging
@@ -215,7 +236,7 @@ def parse_amount(order_id: int, raw: str) -> int:
 ```toml
 [tool.ruff]
 line-length = 100
-target-version = "py314"
+target-version = "py315"
 
 [tool.ruff.lint]
 select = [
@@ -225,7 +246,7 @@ select = [
 ignore = ["TRY003"]
 
 [tool.mypy]
-python_version = "3.14"
+python_version = "3.15"
 strict = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "deprecated"]
@@ -249,13 +270,14 @@ enable_error_code = ["ignore-without-code", "deprecated"]
   ([idioms](idioms.md#strings-numbers-and-time)).
 - Adopt the selection above only in a new project. In an existing one, keep its rule set and
   write code that would also pass these.
-- The configuration above assumes the project's oldest supported Python is 3.14. When
+- The configuration above assumes the project's oldest supported Python is 3.15. When
   `requires-python` is lower, each tool needs the floor separately. mypy checks against the
   interpreter it runs under and pyright against the Python it finds (`python` on `PATH`, or
   `--pythonpath`); neither reads `requires-python`, so set mypy `python_version` and pyright
-  `pythonVersion` to the floor. ty reads `requires-python` (ty 0.0.86). ruff takes its target from
-  `requires-python` unless `target-version` is set; with a higher `target-version` its unsafe `UP`
-  fixes write `type X = ...` and `def f[T]`, which the floor cannot parse. ruff does not check
+  `pythonVersion` to the floor. ty reads `requires-python` (ty 1.0). ruff takes its target from
+  `requires-python` unless `target-version` is set (3.11 when neither is, since ruff 0.17; 3.10
+  before); with a higher `target-version` its unsafe fixes write `type X = ...` and `def f[T]`
+  (`UP`) and, at `py315`, `lazy` imports (`TC`), which the floor cannot parse. ruff does not check
   standard-library APIs against the floor (`itertools.batched` on 3.11); mypy and pyright with the
   floor set, and ty, do.
 - `# noqa: CODE` and `# type: ignore[code]` always carry the code and, when it is not obvious, a
@@ -266,7 +288,8 @@ enable_error_code = ["ignore-without-code", "deprecated"]
 ## Gotchas
 
 - Agent names a parameter `id`, `type` or `list` - the builtin is shadowed for the rest of the function.
-- Agent creates `logging.py`, `random.py` or `queue.py` in the project - the standard-library module can no longer be imported.
+- Agent creates `logging.py`, `random.py`, `types.py` or `queue.py` in the project - the standard-library module can no longer be imported; whether a preloaded module escapes depends on the build and site setup.
+- Agent relies on a module's import-time registration while that import is lazy (`lazy import`, `__lazy_modules__`, `-X lazy_imports=all`, or ruff's `TC` fix at `py315`) - the module never loads and the registry is empty; nothing reports it.
 - Agent adds a positional `bool` parameter - call sites read `f(x, True, False)`.
 - Agent reads configuration or opens a connection at module level - importing the module in a test has side effects or fails.
 - Agent writes a script without the `__main__` guard - importing it runs it.
@@ -291,5 +314,5 @@ enable_error_code = ["ignore-without-code", "deprecated"]
 ## Official sources
 
 - [PEP 8: style guide](https://peps.python.org/pep-0008/), [PEP 257: docstrings](https://peps.python.org/pep-0257/)
-- [dataclasses](https://docs.python.org/3.14/library/dataclasses.html), [logging HOWTO](https://docs.python.org/3.14/howto/logging.html)
+- [dataclasses](https://docs.python.org/3.15/library/dataclasses.html), [logging HOWTO](https://docs.python.org/3.15/howto/logging.html)
 - [ruff rules](https://docs.astral.sh/ruff/rules/), [mypy configuration](https://mypy.readthedocs.io/en/stable/config_file.html)

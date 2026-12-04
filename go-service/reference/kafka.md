@@ -1,11 +1,11 @@
 # Kafka with franz-go
 
-Applies to the Go 1.27.1 toolchain with a go.mod `go` line of 1.26.0 or later (franz-go declares
-it) and franz-go v1.22.1 (`kgo`; `kadm` v1.19.0) unless a rule carries a version tag. Measured
-against Kafka 4.3 (KRaft, 3 brokers, classic group protocol); rows marked "unreachable broker" ran
-with no broker. The client fails as duplicates, lost records and unenforced deadlines, none of
-which shows in a test that produces, consumes and closes against a healthy broker: test a crash, a
-shutdown in the middle of a poll, a second group member and a deadline shorter than the call.
+Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later (franz-go declares
+it) and franz-go v1.22.4 (`kgo`; `kadm` v1.20.1) unless a rule carries a version tag. Measured against Kafka 4.3 (KRaft, 3 brokers, classic group protocol);
+rows marked "unreachable broker" ran with no broker. The client fails as duplicates, lost records
+and unenforced deadlines, none of which shows in a test that produces, consumes and closes against a
+healthy broker: test a crash, a shutdown in the middle of a poll, a second group member and a
+deadline shorter than the call.
 
 Contents: [Producing](#producing) · [Producer contexts](#producer-contexts) ·
 [Producer shutdown](#producer-shutdown) · [Consumer offsets](#consumer-offsets) ·
@@ -66,19 +66,20 @@ the brokers are down, call `p.cl.TryProduce` instead: it fails at once with `kgo
 when the buffer is full.
 
 The synchronous `Publish` is `ProduceSync(ctx, &kgo.Record{Key: key, Value: value}).FirstErr()`:
-78–610 ms for the first call over 9 runs (median 98; metadata, producer ID), 6–11 ms after. Give
+18–30 ms for the first call over 9 runs (median 20; metadata, producer ID), 1–3 ms after, with the
+brokers on the same host. Give
 each form its own client ([Producer contexts](#producer-contexts)). Defaults, read with `cl.OptValue` unless marked:
 
 | Setting | Default | Note |
 |---|---|---|
 | `RequiredAcks`, idempotent writes | all in-sync replicas (-1); on | idempotence requires acks=all (source) |
-| `ProducerLinger` | 10 ms `(franz-go ≥1.20.0)`, 0 before (docs) | `ProduceSync` stops lingering for partitions the client already knows `(franz-go ≥1.20.7)`: with `ProducerLinger(3s)` the first call on a new client took 3.07 s, later calls 5–8 ms |
+| `ProducerLinger` | 10 ms `(franz-go ≥1.20.0)`, 0 before (docs) | `ProduceSync` stops lingering for partitions the client already knows `(franz-go ≥1.20.7)`: with `ProducerLinger(3s)` the first call on a new client took 3.02 s, later calls 1–3 ms |
 | `MaxBufferedRecords` / `MaxBufferedBytes` | 50 000 / unlimited | `Produce` blocks when full |
 | `RecordRetries` / `RecordDeliveryTimeout` | `math.MaxInt64` / none | a dead broker holds a record forever |
 | partitioner | keyed: murmur2, Java-compatible; nil key: sticky per 64 KiB batch (source) | each of 6 keys stayed on one partition over 3 rounds |
 
 - **`Produce` blocks while the buffer is full, bounded only by its ctx.** `MaxBufferedRecords(5)`,
-  unreachable broker: the 6th `Produce` with a 300 ms ctx returned after 302 ms (promise: `context
+  unreachable broker: the 6th `Produce` with a 300 ms ctx returned after 300 ms (promise: `context
   deadline exceeded`), a 7th with `context.Background()` was still blocked after 3 s, `TryProduce`
   failed at once with `kgo.ErrMaxBuffered`. `PublishAsync`'s detached ctx never ends: in a request
   path that must not hang while the brokers are down, use `TryProduce`.
@@ -126,13 +127,14 @@ each form its own client ([Producer contexts](#producer-contexts)). Defaults, re
 
 - **`Close` does not wait for the promises**: it fails the buffered records with `kgo.ErrClientClosed`
   and hands them to a promise goroutine. When `Close` returned, none, some or all of the promises had
-  run (148 runs, broker reachable or not, 1–1000 records); the rest ran within 1 ms. A `main` that
-  returns right after `Close` can exit before the failures are logged; `Producer` above counts its
-  promises in a `sync.WaitGroup` and waits after `Close` (every result seen in 118 of 118 runs).
+  run (80 runs, broker reachable or not, 1–1000 records: none in 14, some in 20, all in 46). A
+  `main` that returns right after `Close` can exit before the failures are logged; `Producer` above
+  counts its promises in a `sync.WaitGroup` and waits after `Close` (every result seen in 40 of 40
+  runs).
   Reported by: none — test or review.
 - **Detach the flush from the signal.** Given the canceled signal ctx, a `Close(ctx)` that passed it
   to `Flush` returned `context canceled` at once and wrote 0 of 1 000 records; `Close(ctx,
-  10*time.Second)` above wrote all 1 000 in 12–99 ms. Checkpoints from promises: [daemon](daemon.md);
+  10*time.Second)` above wrote all 1 000 in 10–33 ms. Checkpoints from promises: [daemon](daemon.md);
   stop budget: [lifecycle-deploy](lifecycle-deploy.md). Reported by: none — test or review.
 
 ## Consumer offsets
@@ -156,14 +158,14 @@ Session 6 s, autocommit every 5 s (default).
 | the same + `OnPartitionsRevoked` committing the last processed record | 15 / 20 | `Close()` | 15 | exact |
 
 - **Default autocommit commits the poll before the last one, on a clean `Close` too** (franz-go
-  v1.22.1). Polled records become committable at the start of the next poll, and the revoke that
+  v1.22.4). Polled records become committable at the start of the next poll, and the revoke that
   `Close` runs commits only those, by design ("a revoke between poll N and N+1 commits none of poll
   N's records", source). The one exact shutdown under default autocommit: stop polling, finish the
   last poll, `CommitUncommittedOffsets(ctx)`, `Close()`; that call commits every polled record,
   processed or not. Reported by: none — test or review.
 - **After a crash the partition waits for the session timeout**: the restart got its first record
-  after 5.3–6.1 s with a 6 s session and 44 s with the default 45 s; after a clean `Close`,
-  0.1–0.3 s (the member leaves the group).
+  after 5.0 s with a 6 s session (4 runs) and 44 s with the default 45 s; after a clean `Close`,
+  10–20 ms (the member leaves the group).
 - **A new group reads the whole topic**: the start offset defaults to `NewOffset().AtStart()`
   (source; Java defaults to latest); `kgo.ConsumeStartOffset(kgo.NewOffset().AtEnd())` is "latest"
   (docs). Group defaults (source): classic protocol (KIP-848 only with `ServerSideBalancer()`),
@@ -176,19 +178,22 @@ of one of them and works 20 s on them; B joins at 2 s. Session 6 s, rebalance ti
 
 | A's options | What happened |
 |---|---|
-| default | the rebalance moved the busy partition to B: revoked at 2.6 s, mid-work; B polled **the same 40 records** at 3.2 s and both processed them; B committed; A got the partition back after B closed and its commit at 20 s succeeded |
-| `BlockRebalanceOnPoll()` (1- and 2-partition topics) | the rebalance waited; A was kicked after the 10 s rebalance timeout and B got the records at 12.1–12.3 s; A's commit at 20 s failed with `UNKNOWN_MEMBER_ID`; A's `OnPartitionsRevoked` ran at 20.2 s (after `AllowRebalance`), `OnPartitionsLost` never |
+| default | the balancer moved partition 1 to B (7 of 7 runs). With the 40 records there: revoked at 3.5 s, mid-work; B polled **the same 40 records** at 4.0 s and both processed them; B committed; A got the partition back after B closed and its commit at 20 s succeeded. With the records on partition 0, they stayed with A |
+| `BlockRebalanceOnPoll()` (1- and 2-partition topics) | the rebalance waited; A was kicked after the 10 s rebalance timeout and B got the records at 12.0 s; A's commit at 20 s failed with `UNKNOWN_MEMBER_ID`; after `AllowRebalance` A's `OnPartitionsLost` ran at 20.0 s (v1.22.4; v1.22.1 never called it and ran `OnPartitionsRevoked` at the close) |
 
 - **Without `BlockRebalanceOnPoll` a partition can move while its records are processed** (whenever
   the balancer gives it to the new member; on a 1-partition topic it stayed with A), and the old
   owner's commit can rewind the new owner's (docs). With manual commits, commit what was handled in
   `OnPartitionsRevoked`. Reported by: none — test or review.
 - **With `BlockRebalanceOnPoll`, `Close` hangs after any poll, even one that returned only an
-  error**, until `AllowRebalance`: still blocked after 8 s (60 s after an error-only poll). Use `CloseAllowingRebalance()`, and finish each poll within the rebalance timeout or
-  the member is kicked. Reported by: none — test or review.
+  error**, until `AllowRebalance`: still blocked after 70 s, after a poll with records and after one with
+  only an error; `CloseAllowingRebalance()` returned at once. Use it, and finish each poll within
+  the rebalance timeout or the member is kicked. Reported by: none — test or review.
 - Heartbeats run on a client goroutine: a slow handler alone kept A in the group for 20 s with a
-  6 s session. `OnPartitionsRevoked` also runs with empty maps at every session end (4 calls with
-  `map[]`); do not call `Close` from inside it (docs).
+  6 s session. With the default cooperative-sticky balancer, `OnPartitionsRevoked` also runs at every session
+  end, with an empty map when nothing is taken away (each member got one at every rebalance); an
+  eager balancer passes every assigned partition, and a member that lost its membership gets
+  `OnPartitionsLost` instead (from source, v1.22.4). Do not call `Close` from inside it (docs).
 - **A poll returns your ctx and `Close` as fetch errors**: `PollFetches` with a 2 s ctx on an empty
   topic → no records, one error `context deadline exceeded` (topic `""`, partition -1); `Close` from
   another goroutine → `IsClientClosed()` true, `client closed`, and later polls return at once.
@@ -277,11 +282,12 @@ close, else the first handler or commit error. On the cluster,
 30 records valued 0–29: a handler failing at value 20 → that error, 20 committed; a run canceled
 after 5, with a handler that returns `ctx.Err()` once canceled → `nil`, 25 committed; the next run
 started at 25. A handler that ignores its ctx finishes the whole poll first (all 10, 30 committed),
-so a shutdown waits for up to 500 handler calls. Topic deleted mid-run, then canceled: `kafka: 5
-handled records not committed` plus the commit error (the version that only logged the revoke's
-error returned nil). A member kicked during a slow handler, then canceled: nil and 5 committed —
-the client rejoined and the close's second revoke committed; a final commit returning its own
-error reported a failure here.
+so a shutdown waits for up to 500 handler calls. Topic deleted mid-run, then canceled: `kafka: 4
+handled records not committed` plus the commit error (`UNKNOWN_TOPIC_ID`; the version that only
+logged the revoke's error returned nil). A member kicked during a slow handler while a second member
+joined, then canceled: `kafka: 5 handled records not committed` plus `UNKNOWN_MEMBER_ID`, nothing
+committed, and the second member got all 30. On v1.22.1 the same run returned nil with 5 committed:
+the client rejoined and the close's second revoke committed.
 
 - **The first version committed nothing.** It cleared the list before `CommitRecords` and, at
   shutdown, committed with the canceled ctx: the commit failed, the list was gone, the revoke had
@@ -291,10 +297,11 @@ error reported a failure here.
   none — test or review.
 - **At least once means idempotent handlers**: every offsets row not marked "exact", and both
   rebalance rows, deliver records twice. A handler slower than the rebalance timeout (60 s default)
-  gets the member kicked when a rebalance starts meanwhile (a member joins or leaves; alone, a 65 s
+  gets the member kicked when a rebalance starts meanwhile (a member joins or leaves; alone, a 70 s
   handler stayed in the group and committed). The next commit then fails with `UNKNOWN_MEMBER_ID`
-  and `Consume` returns it, although the close's revoke, after the client rejoined, committed the
-  handled records (offset 30 of 30, the new member had polled all 30 too).
+  and `Consume` returns it; the close's revoke fails the same way, so nothing is committed and the
+  new member, which had polled all 30 too, gets them again `(franz-go v1.22.4)`. On v1.22.1 the
+  client rejoined in the close and that revoke committed offset 30.
 
 ## Gotchas
 
@@ -313,5 +320,5 @@ error reported a failure here.
 
 ## Official sources
 
-- [franz-go kgo v1.22.1](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kgo@v1.22.1) (`Produce`, `ProduceSync`, `BlockRebalanceOnPoll`, `DisableAutoCommit`, `ConsumeStartOffset`), its [CHANGELOG](https://github.com/twmb/franz-go/blob/v1.22.1/CHANGELOG.md), [kadm v1.19.0](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kadm@v1.19.0)
+- [franz-go kgo v1.22.4](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kgo@v1.22.4) (`Produce`, `ProduceSync`, `BlockRebalanceOnPoll`, `DisableAutoCommit`, `ConsumeStartOffset`), its [CHANGELOG](https://github.com/twmb/franz-go/blob/v1.22.4/CHANGELOG.md), [kadm v1.20.1](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kadm@v1.20.1)
 - [Kafka consumer configs](https://kafka.apache.org/documentation/#consumerconfigs) (`auto.offset.reset`, `session.timeout.ms`)

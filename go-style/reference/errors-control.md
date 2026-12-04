@@ -1,6 +1,6 @@
 # Errors and control flow
 
-Applies to Go 1.27.1 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
+Applies to Go 1.27.4 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
 ([tags and labels](versions-tools.md#reported-by-vocabulary)). These mistakes lose or misclassify an
 error only on the failure path, which a quick manual test never takes: test each error path.
 
@@ -74,7 +74,9 @@ sentinel is matched with `errors.Is` and the type with `errors.AsType` (`errors.
   `go 1.26` line it still builds on a 1.26+ toolchain; `vet` stdversion reports it (`vet+test` from
   toolchain 1.27). `go fix:errorsastype` rewrites `var pe *T; errors.As(err, &pe)` once the `go`
   line allows, producing `_, ok :=` when the value is unused. errcheck's opt-in `check-blank`
-  reports every such `_, ok :=` form, `HTTPStatus` above included: a false positive for this API.
+  reported every such `_, ok :=` form in golangci-lint v2.14 (`HTTPStatus` above included), a false
+  positive for this API; v2.15 no longer reports `errors.AsType` but still reports `_, ok :=` on
+  other calls whose first result implements `error`.
 - **Chained `AsType` calls that reuse `err` test the wrong value**: variables declared in an `if`
   are visible in its `else if`.
 
@@ -97,7 +99,10 @@ sentinel is matched with `errors.Is` and the type with `errors.AsType` (`errors.
 - **`%w` with a pointer to a value-receiver error `(go ≥1.27)`.** `fmt.Errorf("op: %w", &E{})`
   where `E` implements `error`: callers matching `errors.Is(err, E{})` never match. Reported by:
   `vet+test` printf "defeats errors.Is", only in files whose `go` line is 1.27 or later, so raising
-  the `go` line makes `go test` fail on existing code.
+  the `go` line makes `go test` fail on existing code. `gopls:ptrtoerror` (new in v0.24) warns at
+  the type ("both E and *E implement the error interface, making the intent ambiguous") when the
+  package converts neither `E` nor `*E` to `error` (passing `&E{}` to `fmt.Errorf` is no such
+  conversion), and "E is converted to error both as a value and as a pointer" where both occur.
 
 ## Sentinels, types and messages
 
@@ -148,7 +153,9 @@ Reported by: `staticcheck SA4023` at the caller's comparison (never at the `retu
 callee returns a non-nil interface on every path or the pointer is assigned to the interface in
 the same function; silent for a callee that also has a `return nil` path (the realistic shape), a
 package-level variable, and comparisons in `_test.go` files. `gopls:nilness` and
-`golangci:govet nilness (opt-in)` add only the same-function shape.
+`golangci:govet nilness (opt-in)` add only the same-function shape, and only where the comparison
+controls a branch (`if`, a `switch` case, a `for` condition); a returned `err == nil` is not
+reported (gopls v0.24, golangci-lint v2.15, go1.27.4).
 
 ## panic and recover
 
