@@ -1,10 +1,11 @@
 # Configuration and observability
 
 Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, caarlos0/env v11.4.2,
-viper v1.21.0, prometheus/client_golang v1.25.0 and OpenTelemetry Go v1.47.0 (otelhttp v0.72.0),
+viper v1.21.0, prometheus/client_golang v1.25.0 and OpenTelemetry Go v1.48.0 (otelhttp v0.72.0),
 unless a rule carries a version tag. The env table, the slog bug, the default-handler deadlock and
-`NewMultiHandler` were re-run on go1.27.4 and go1.26.11; viper, slog setup, Prometheus and
-OpenTelemetry were last run on go1.27.3 (not re-run). Nothing here fails a request: a missing setting reads as zero,
+`NewMultiHandler` were re-run on go1.27.4 and go1.26.11, OpenTelemetry and the traceback-label
+rule on go1.27.4 (the shutdown table and the endpoint rules also on otel v1.47.0); viper, slog
+setup and Prometheus were last run on go1.27.3 (not re-run). Nothing here fails a request: a missing setting reads as zero,
 a corrupted log line is still written, a span with no provider goes nowhere. Measured on
 darwin/arm64 with `CGO_ENABLED=0` (cgo matters only for the Prometheus process collector).
 
@@ -245,6 +246,12 @@ The redacting secret type is in [security-auth](security-auth.md). What the hand
 Log chosen headers by name (`slog.String("user_agent", r.UserAgent())`), never the map or the
 request. Reported by: none — test or review (vet, staticcheck, gopls, golangci baseline silent).
 
+- **pprof labels reach crash output** `(main go ≥1.27)`: with `pprof.Do(ctx,
+  pprof.Labels("user_id", "u-12345"), …)` a SIGQUIT dump printed `goroutine 1 … [sleep] {user_id:
+  "u-12345"}:`, as did `GOTRACEBACK=all` for other goroutines and a panic after
+  `pprof.SetGoroutineLabels`; a go 1.26 main module printed no labels (go1.27.4). Keep personal data
+  out of labels, or set `GODEBUG=tracebacklabels=0`. Reported by: none — test or review.
+
 ## Prometheus
 
 ```go
@@ -299,6 +306,20 @@ func (m *Metrics) Wrap(mux http.Handler) http.Handler {
 | a layer between them passes `r.WithContext(…)` | `""`: every route became `unmatched` in the test |
 | `http.StripPrefix` or `http.TimeoutHandler` between them | `""` (they pass a copy) |
 
+**otelhttp reads the route the same way** `(otelhttp v0.72, otel v1.48)`: it names the server span
+and labels its metrics from the `*Request` it passed on, after `next` returns (source). `GET /users/7`
+on a real listener, metrics from an SDK `ManualReader`:
+
+| chain | span name | `http.route` on `http.server.request.duration` |
+|---|---|---|
+| `otelhttp.NewHandler(mux, "srv")` | `GET /users/{id}` | `/users/{id}` |
+| `withRequestID(otelhttp.NewHandler(mux, "srv"))` | `GET /users/{id}` | `/users/{id}` |
+| `otelhttp.NewHandler(withRequestID(mux), "srv")`, the middleware calling `r.WithContext` | `GET` | absent |
+| `otelhttp.NewHandler(http.StripPrefix("/api", mux), "srv")` | `GET` | absent |
+
+The span itself carried no `http.route` attribute in any chain. Put `otelhttp.NewHandler` right
+around the mux, inside layers that copy the request, as for `Wrap`. Reported by: none — test or review.
+
 ## OpenTelemetry
 
 ```go
@@ -329,7 +350,7 @@ func run(ctx context.Context, exp sdktrace.SpanExporter) error {
 }
 ```
 
-- **Without `otel.SetTracerProvider` every span is a no-op** `(otel v1.47)`: `valid=false
+- **Without `otel.SetTracerProvider` every span is a no-op** `(otel v1.48)`: `valid=false
   recording=false`, zero trace ID, nothing logged. A tracer taken earlier delegates once a provider
   is set, so a package-level `otel.Tracer(…)` is fine. Reported by: none — test or review.
 - **The default propagator injects nothing** (`Fields()` empty, no `traceparent`) until
@@ -340,8 +361,9 @@ func run(ctx context.Context, exp sdktrace.SpanExporter) error {
   Reported by: none — test or review.
 - **Without a resource, traces are named `unknown_service:<executable>`**; the default resource
   honoured `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES=service.name=…`.
-- **The batch processor holds spans in memory** (3 spans ended). Reported by: none — test or
-  review. In tests, `tp.Shutdown` resets a `tracetest.InMemoryExporter`: count spans before it.
+- **The batch processor holds spans in memory** (3 spans ended; identical on otel v1.47.0 and
+  v1.48.0). Reported by: none — test or review. In tests, `tp.Shutdown` resets a
+  `tracetest.InMemoryExporter`: count spans before it.
 
 | process ending | spans exported |
 |---|---|
@@ -351,6 +373,33 @@ func run(ctx context.Context, exp sdktrace.SpanExporter) error {
 | exporter takes 2 s, `Shutdown` with a 200 ms deadline, process stays alive | Shutdown returns `context deadline exceeded` at 200 ms; the export completes 2 s later |
 | same, process exits right after Shutdown | 0 |
 | `Shutdown` with an already canceled context | returns `context canceled` at once; 0 if the process then exits (alive past BatchTimeout: exported at 5 s) |
+| exporter takes 2 s, a `ForceFlush` in flight, `Shutdown` with a 200 ms deadline | Shutdown returns `context deadline exceeded` after 200 ms; the flush still exports at 2 s; a tracer taken before the Shutdown still starts spans with `IsRecording()` true, which are never exported, and one taken from the provider afterwards starts spans that do not record; a second `Shutdown` returns nil |
+| same, 2 more spans ended after the flush began, `Shutdown` with a 5 s deadline | Shutdown waits for the flush (3 at 2 s), exports the 2 (at 4 s), returns nil |
+
+- **A full batch queue drops spans and reports nothing** `(otel v1.48)`: the default processor
+  (queue 2048, batches of 512) with an exporter needing 50 ms per batch and 20,000 spans ended in a
+  loop exported 2,560 in each of 6 runs; `Shutdown` returned nil and the error handler was never called.
+  `sdktrace.WithBlocking()` exported all 20,000, but `span.End` then waited for queue space in the
+  caller's goroutine (slowest 51 ms; the loop took 1.8 s instead of 12–23 ms). Size the queue
+  (`WithMaxQueueSize`) for bursts, and block only where that wait is acceptable. Reported by: none —
+  test or review.
+- **`otlptracehttp.WithEndpointURL` uses the URL's path as is** `(otel ≥v1.45)`:
+  `WithEndpointURL("http://collector:4318")` posted to `/`, a receiver that answers like a collector
+  sent 404, and the spans were lost; v1.44.0 appended `/v1/traces`. `ForceFlush` returned `traces export: failed to
+  send to http://…/: 404 Not Found`, but `Shutdown` returned nil, and without `ForceFlush` the
+  error reached only the error handler (by default a log line). Give the full path
+  (`http://collector:4318/v1/traces`) or use `WithEndpoint("collector:4318")` (plus `WithInsecure()`
+  for plaintext), which appends it.
+  From the environment (v1.48.0), `OTEL_EXPORTER_OTLP_ENDPOINT` gets `/v1/traces` appended and
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is used as is (`/`, 404 again). Reported by: none — test or review.
+- **The scheme of `OTEL_EXPORTER_OTLP_ENDPOINT` overrides `OTEL_EXPORTER_OTLP_INSECURE`** `(otel ≥v1.48)`:
+  `OTEL_EXPORTER_OTLP_ENDPOINT=https://…` with `INSECURE=true` spoke TLS to a plaintext collector and
+  every export failed (`server gave HTTP response to HTTPS client`); v1.44.0, v1.45.0 and v1.47.0
+  sent plaintext and delivered. `http://…` with `INSECURE=false` now sends plaintext (before: TLS,
+  failing against that collector). Make the scheme say what the collector speaks. The changelog
+  gives the same rule for the signal-specific variables and for the gRPC and metric exporters, and
+  says options passed in code still take precedence (source, not run). Reported by: none — test or
+  review.
 
 ## Gotchas
 
@@ -362,10 +411,15 @@ func run(ctx context.Context, exp sdktrace.SpanExporter) error {
 - Agent calls `log.SetOutput` after `slog.SetDefault` - `log.Printf` lines leave the structured stream.
 - Agent writes a context handler that overrides only `Handle` - `logger.With(...)` and `WithGroup(...)` drop the request ID.
 - Agent logs `r.Header` or a struct with a `Password` field - the secret is printed; ReplaceAttr and nested LogValue do not reach it.
+- Agent puts user IDs or e-mail addresses in pprof labels and raises the main `go` line to 1.27 - they appear in crash dumps and SIGQUIT tracebacks.
 - Agent labels metrics with `r.URL.Path` - one series per URL until the process restarts.
 - Agent reads `r.Pattern` before `next`, or above a layer that calls `r.WithContext` - the label is always empty.
+- Agent puts a request-ID or auth middleware between `otelhttp.NewHandler` and the mux - every span is named `GET` and the metrics lose `http.route`.
 - Agent registers metrics on the default registry in a constructor - the second server in a test panics.
 - Agent returns from `main` without `TracerProvider.Shutdown` - buffered spans are never exported.
+- Agent reads a nil `Shutdown` error as "every span was exported" - spans dropped from a full queue and exports that got 404 still return nil.
+- Agent passes `WithEndpointURL("http://collector:4318")` - from otel v1.45 the exporter posts to `/` and every span is lost to a 404.
+- Agent sets `OTEL_EXPORTER_OTLP_INSECURE=true` next to an `https://` endpoint - from otel v1.48 the exporter speaks TLS and every export fails.
 - Agent sets the global propagator and serves or calls with plain net/http - the incoming `traceparent` is ignored and outgoing calls carry none.
 
 ## Official sources
@@ -373,4 +427,4 @@ func run(ctx context.Context, exp sdktrace.SpanExporter) error {
 - [log/slog](https://pkg.go.dev/log/slog), [A Guide to Writing slog Handlers](https://github.com/golang/example/tree/master/slog-handler-guide), [golang/go#81970](https://github.com/golang/go/issues/81970)
 - [os.LookupEnv](https://pkg.go.dev/os#LookupEnv), [caarlos0/env v11](https://pkg.go.dev/github.com/caarlos0/env/v11), [viper v1.21.0](https://pkg.go.dev/github.com/spf13/viper@v1.21.0)
 - [client_golang prometheus](https://pkg.go.dev/github.com/prometheus/client_golang/prometheus), [Prometheus instrumentation practices](https://prometheus.io/docs/practices/instrumentation/)
-- [OpenTelemetry Go](https://opentelemetry.io/docs/languages/go/), [sdk/trace](https://pkg.go.dev/go.opentelemetry.io/otel/sdk/trace), [propagation](https://pkg.go.dev/go.opentelemetry.io/otel/propagation), [otelhttp](https://pkg.go.dev/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp), [SDK environment variables](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/)
+- [OpenTelemetry Go](https://opentelemetry.io/docs/languages/go/), [otel v1.48.0 release notes](https://github.com/open-telemetry/opentelemetry-go/releases/tag/v1.48.0), [otlptracehttp](https://pkg.go.dev/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp), [GODEBUG tracebacklabels](https://go.dev/doc/godebug#go-127), [sdk/trace](https://pkg.go.dev/go.opentelemetry.io/otel/sdk/trace), [propagation](https://pkg.go.dev/go.opentelemetry.io/otel/propagation), [otelhttp](https://pkg.go.dev/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp), [SDK environment variables](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/)

@@ -176,6 +176,11 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
   always when it came 50 ms or more later (the transport drained the remaining 236 KiB). Use `defer DrainClose(resp)` after the
   error check when calls to one host follow closely or the binary may be built before 1.27. HTTP/2
   was not run.
+- **On go1.27.0–1.27.1 a `Read` racing `Close` can hang for good** (golang/go#81411): a goroutine
+  reading a one-byte flushed body to EOF while another called `Close` stopped returning after 20–565
+  requests in 11 of 12 runs on go1.27.0 and go1.27.1 (the count varies with server timing; one
+  run of 3000 completed); go1.27.2, go1.27.4 and go1.26.11 completed 3000. Build with
+  1.27.2 or later. Reported by: none — test or review.
 
 ## Status codes and size limits
 
@@ -334,6 +339,7 @@ some `c.Do(req)` calls, not on `DoJSON`. A leaked connection from an unclosed bo
 - Agent sets `Client.Timeout` on the client used for downloads or streams - the body read is cut off at the timeout.
 - Agent classifies timeouts by `*url.Error` or by `context.DeadlineExceeded` - body-read or TLS handshake timeouts fall through.
 - Agent defers `Close` before checking `err` - a nil dereference on the failure path that `go test` does not report.
+- Agent builds a client with go1.27.0–1.27.1 and reads a body in one goroutine while another closes it - the reader can block forever.
 - Agent returns early on a non-2xx status without closing the body - the connection leaks and bodyclose stays silent.
 - Agent checks only `err` from `Do` - 4xx and 5xx bodies are decoded as results.
 - Agent bounds a body with `io.LimitReader(body, limit)` - an oversized body is truncated with no error.
@@ -346,5 +352,6 @@ some `c.Do(req)` calls, not on `DoJSON`. A leaked connection from an unclosed bo
 
 - [net/http](https://pkg.go.dev/net/http): `Client` (Timeout, CheckRedirect, header forwarding on redirects), `Transport`, `Response.Body`, `DefaultTransport`
 - [Go 1.27.1 net/http transport.go](https://cs.opensource.google/go/go/+/refs/tags/go1.27.1:src/net/http/transport.go) (`maxPostCloseReadBytes`, `maxPostCloseReadTime`, `shouldRetryRequest`) and [request.go](https://cs.opensource.google/go/go/+/refs/tags/go1.27.1:src/net/http/request.go) (`isReplayable`)
+- Go 1.27.2 fixes: [golang/go#81411](https://github.com/golang/go/issues/81411) (body `Read` and `Close` deadlock)
 - [httpresponse analyzer](https://pkg.go.dev/golang.org/x/tools/go/analysis/passes/httpresponse) and [staticcheck SA5001](https://staticcheck.dev/docs/checks/#SA5001)
 - [bodyclose](https://github.com/timakin/bodyclose) and [noctx](https://github.com/sonatard/noctx)

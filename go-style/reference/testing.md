@@ -162,6 +162,20 @@ bubble a leak check. The entry point is `synctest.Test`; `synctest.Run` was expe
 and is gone from 1.26 (source). Network I/O, system calls and waiting for a `sync.Mutex` do not
 count as blocked in the bubble, so use in-memory pipes such as `net.Pipe` (docs).
 
+- **Goroutines whose fake sleeps end at the same instant wake in no fixed order.** Code under test
+  sets a flag after `time.Sleep(time.Second)`; a test that also sleeps 1 s and then checks the flag
+  failed in 229–269 of 500 runs (`-count=500` on go1.27.4 and go1.26.11, `-race` on go1.27.4).
+  `time.Sleep(d)` followed by `synctest.Wait()` `(toolchain ≥1.25)`, which returns once every other
+  goroutine in the bubble is blocked, failed 0 of 500, and so did `synctest.Sleep(d)`
+  `(toolchain ≥1.27)`, documented as exactly that pair. Reported by: none — test or review.
+- **Nothing reports `synctest.Sleep` in a module whose `go` line is 1.24–1.26.** stdversion exempts
+  the whole `testing/synctest` package for go lines from 1.24 (source), so `go 1.24` and `go 1.26`
+  modules passed `go vet` and `go test` on go1.27.4, and the `go 1.26` one failed on go1.26.11 with
+  `undefined: synctest.Sleep`. At `go 1.21` and `go 1.23`, vet and `go test` on go1.27.4 reported
+  `synctest.Sleep requires go1.27 or later`. Use `time.Sleep` plus `synctest.Wait()` until the `go`
+  line is 1.27. Reported by: `vet+test` (stdversion) for go lines up to 1.23; for 1.24–1.26 only
+  the `compiler` of a 1.26 toolchain.
+
 ## Goroutines in tests
 
 - **`t.Fatal` from a goroutine the test started ends only that goroutine**: the test is marked
@@ -201,6 +215,8 @@ count as blocked in the bubble, so use in-memory pipes such as `net.Pipe` (docs)
 - Agent uses `t.Context()` inside `t.Cleanup` - it is already canceled.
 - Agent writes a `b.N` loop whose result is unused - the call is optimised away; setup is timed.
 - Agent calls `t.Fatal` in a spawned goroutine - the test continues after the "fatal".
+- Agent sleeps in a synctest bubble exactly as long as the code under test and then asserts - the wake order is unspecified and the test fails about half the time; add `synctest.Wait()` after the sleep.
+- Agent writes `synctest.Sleep` in a module at `go 1.24`–`1.26` - vet and `go test` on 1.27 stay quiet; a 1.26 toolchain cannot build the test.
 - Agent lets a goroutine call `t.Error` or `t.Fatal` after the test returned - the whole test binary panics (a late `t.Log` is lost or lands under the parent test).
 - Agent calls `t.Setenv` or `t.Chdir` in a test or subtest under `t.Parallel` - panic.
 - Agent reads a fixture outside the module or a DB in a test and trusts `go test ./...` - a cached pass is replayed.

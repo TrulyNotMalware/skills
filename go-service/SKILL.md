@@ -31,22 +31,24 @@ caarlos0/env v11.4.2 and golangci-lint 2.15.0 (body-limit and body-drain tables,
 timeout errors, slog bug, SQLite rules, JWT, cookies, `CrossOriginProtection`, `go` lines, lint
 reports), and with pgx v5.13.0, franz-go v1.22.4, go-redis v9.24.1, goose v3.30.2 and fsnotify
 v1.10.1 against PostgreSQL 17.11, Kafka 4.3 (3 brokers) and Redis Cluster 8.10 (PostgreSQL, Kafka,
-Redis, goose and daemon claims). The server timeout, shutdown, panic and disconnect tables were last
+Redis, goose and daemon claims). Re-verified 2026-12-04 on go1.27.4 with otel v1.48.0 (the
+OpenTelemetry rules), chi v5.5.0 and echo v4.16.6 (the router notes), and on go1.27.1/1.27.2 for
+the patch-release bugs in the toolchain row. The server timeout, shutdown, panic and disconnect tables were last
 run on go1.27.3/1.26.10; each reference says what it did not re-run. Linux-only behaviour (inotify, cgroups, scratch images,
 systemd) is marked "(docs)" in the references.
 
 | Component | Baseline | Notes |
 |---|---|---|
-| Go toolchain | 1.27.4 (supported line: 1.26.11) | 1.27 drains small unread response bodies in the background after `Close` (reuse only once the drain ends); 1.26 sends 307 for mux redirects |
+| Go toolchain | 1.27.4 (supported line: 1.26.11) | 1.27 drains small unread response bodies in the background after `Close` (reuse only once the drain ends); 1.26 sends 307 for mux redirects. Use at least 1.27.2 (1.26.9 on the 1.26 line): on go1.27.0–1.27.1 a body `Read` racing `Close` hung and an HTTP/2 request whose `:scheme` was not `https` arrived with `r.TLS == nil`; 1.26 patches before 1.26.9 share a `go vet` cache bug (go-style skill, versions-tools, patch releases) |
 | go.mod `go` line | 1.26.0 | x/sync v0.25.0, x/crypto v0.59.0, caarlos0/env v11.4.2 and modernc.org/sqlite v1.64.0 declare `go 1.26.0`, so `go mod tidy` rewrites a bare `go 1.26` |
 | SQLite | modernc.org/sqlite v1.64.0 | Driver name `sqlite`; pure Go; SQLite 3.54.1 |
 | PostgreSQL | pgx/v5 v5.13.0 | Measured against PostgreSQL 17 |
 | Auth | golang-jwt/jwt/v5 v5.4.0, x/crypto v0.59.0 | bcrypt |
 | Messaging, cache | franz-go v1.22.4, go-redis/v9 v9.24.1 | Measured against Kafka 4.3 (3 brokers) and Redis Cluster 8; with `ContextTimeoutEnabled: true`, go-redis ≥9.24 reports a ctx deadline that expires during socket I/O as `context.DeadlineExceeded`; franz-go v1.22.4 calls `OnPartitionsLost` for a kicked member |
 | Daemon | fsnotify v1.10.1, x/sync v0.25.0 | fsnotify measured on kqueue; inotify from docs |
-| Config, telemetry | caarlos0/env/v11 v11.4.2, viper v1.21.0, client_golang v1.25.0, otel v1.47.0, otelhttp v0.72.0 | |
+| Config, telemetry | caarlos0/env/v11 v11.4.2, viper v1.21.0, client_golang v1.25.0, otel v1.48.0, otelhttp v0.72.0 | From otel v1.48.0 the scheme of `OTEL_EXPORTER_OTLP_ENDPOINT` overrides `OTEL_EXPORTER_OTLP_INSECURE`; from v1.45.0 `WithEndpointURL` without a path posts to `/` |
 | Migrations, tests | goose/v3 v3.30.2, testcontainers-go v0.45.0, goleak v1.3.0 | goose v3.30.2 requires modernc.org/sqlite v1.62.0 or later |
-| Routers (short notes) | chi/v5 v5.3.2, gin v1.12.0, echo/v4 v4.16.0 | Fiber is out of scope (not net/http) |
+| Routers (short notes) | chi/v5 v5.5.0, gin v1.12.0, echo/v4 v4.16.6 | chi `ClientIPFromXFF` up to v5.3.2 and echo `c.RealIP()` without an `IPExtractor` up to v4.16.2 return a forged client IP; Fiber is out of scope (not net/http) |
 
 Version tags follow go-style: `(go ≥1.22)` for the module's `go` line, `(main go ≥1.25)` for
 GODEBUG behaviour, `(toolchain ≥1.27)`, and `(pgx v5.11)` style for libraries. The project's own
@@ -166,7 +168,7 @@ says which tool, if any, reports each one.
 When bumping versions: update the table above, then grep this directory for `toolchain ≥`,
 `main go ≥`, `go ≥`, `1.27`, `1.28`, `GODEBUG`, `pgx v5`, `golang-jwt`, `franz-go`, `go-redis`,
 `modernc`, `fsnotify`, `goose`, `client_golang`, `otel`, `x/crypto`, `env v11`, `testcontainers`,
-`#81970` and re-run each tagged statement. Re-run the body-drain measurements first (http-server's
+`chi v5`, `echo v4`, `gin v1`, `#81970` and re-run each tagged statement. Re-run the body-drain measurements first (http-server's
 `MaxBytesReader` table, http-client's body drain); they changed between 1.26 and 1.27 and again in
 go1.26.11 (the server's post-handler drain), while the server timeout, shutdown and disconnect
 tables were identical on go1.26.10 and go1.27.3. Count the at-once reuse by server connections, as

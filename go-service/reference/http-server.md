@@ -1,9 +1,9 @@
 # HTTP server: routes, handlers and responses
 
-Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, chi v5.3.2, gin v1.12.0
-and echo v4.16.0 unless a rule carries a version tag; run over HTTP/1.1 on loopback (darwin/arm64).
-The redirect and body-limit tables were measured on go1.27.4 and go1.26.11; the other rules were
-last run on go1.27.3 (not re-run).
+Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, chi v5.5.0, gin v1.12.0
+and echo v4.16.6 unless a rule carries a version tag; run over HTTP/1.1 on loopback (darwin/arm64).
+The redirect and body-limit tables were measured on go1.27.4 and go1.26.11, the parameter limit
+and the chi and echo notes on go1.27.4; the other rules were last run on go1.27.3 (not re-run).
 The mux, `ResponseWriter` and the file servers answer most mistakes with a well-formed response (a
 200 from a catch-all, a sniffed `text/html`, a dropped header, a file from outside the directory)
 and log nothing: test through `httptest.NewServer` and assert on what the client receives.
@@ -121,6 +121,16 @@ func decodeJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (
   `DisallowUnknownFields` → `json: unknown field "x"`, a plain error matched by its text.
 - **Check the media type with `mime.ParseMediaType`**: `application/json; charset=utf-8` passes, a
   form post gets 415 (and stays out of CORS "simple requests"; docs).
+- **More than 10,000 query or form parameters empty the whole set** `(main go ≥1.24)`, on
+  toolchains from 1.24.12 and 1.25.6 (docs; run on 1.24.13, 1.25.14, 1.26.11, 1.27.4). With
+  10,001: `r.URL.Query().Get("id")`, `r.FormValue("id")` and, for a urlencoded body,
+  `r.PostFormValue("id")` returned `""` and the handler answered 200. A `r.ParseForm()` after
+  `FormValue` or `PostFormValue` returned nil because the form was already parsed; after
+  `r.URL.Query()` it returned the error. `r.ParseForm()` called first returned
+  `number of URL query parameters exceeded limit` (for a body too), as did
+  `url.ParseQuery(r.URL.RawQuery)`. 10,000 parsed. A main module at go 1.23, or
+  `GODEBUG=urlmaxqueryparams=0`, has no limit. Where a parameter matters, call `r.ParseForm()` before
+  reading values and answer 400 on its error. Reported by: none — test or review.
 - **A body the handler never reads costs the connection from 256 KiB**: the server drains at most
   `256 << 10` bytes; 250 KiB kept the connection, 260 KiB closed it (Content-Length or chunked), and
   exactly 256 KiB closed it with Content-Length (checked before reading) but not chunked.
@@ -335,15 +345,27 @@ mux on a loopback address. Reported by: `golangci:gosec (opt-in)` G108 on a blan
 
 ## Frameworks
 
-- **chi v5.3.2** sets `r.PathValue` and `r.Pattern` (`/users/{id}`), but **keeps `%2F` escaped**
-  (`"a%2Fb"`); `r.Pattern` is "" in a middleware wrapping the router from outside, set in one added
-  with `r.Use`. Reported by: none — test or review.
+- **chi v5.5.0** (and v5.3.2, v5.4.0) sets `r.PathValue` and `r.Pattern` (`/users/{id}`), but
+  **keeps `%2F` escaped** (`"a%2Fb"`); `r.Pattern` is "" in a middleware wrapping the router from
+  outside, set in one added with `r.Use`. Reported by: none — test or review.
+- **chi client IPs.** Up to v5.3.2, `middleware.ClientIPFromXFF("10.0.0.0/8")` gave a client
+  connecting straight from 127.0.0.1 the forged `6.6.6.6` from `X-Forwarded-For: 6.6.6.6, 10.0.0.5`;
+  v5.4.0 and v5.5.0 gave `127.0.0.1` (GHSA-j6qf-3m9c-vwj3). Up to v5.4.0, `SupressNotFound` could
+  route a mounted request to an outer handler past the child's middleware (GHSA-rqrp-8cg2-5958;
+  advisory, not run). `middleware.RealIP` (all three versions) replaced `r.RemoteAddr` with
+  `X-Real-IP`, `True-Client-IP` or the leftmost `X-Forwarded-For` as the client sent it, without a
+  port, so `netip.ParseAddrPort(r.RemoteAddr)` fails ([security-auth](security-auth.md#client-ip-behind-proxies)).
+  Reported by: `staticcheck SA1019` for `RealIP` (deprecated); none for the others.
 - **gin v1.12.0 reuses `*gin.Context`**: a goroutine reading `c.Param("id")` after the handler
   returned got the next request's ID (`c.Copy()` fixed it). `c` as a `context.Context` never cancels
   unless `ContextWithFallback` is set; after a failed `c.BindJSON`, `c.JSON(422, …)` went out as 400
   `text/plain`. Reported by: `-race` for the reuse (if it happens in the test); none for the rest.
-- **echo v4.16.0**: `echo.Context` is not a `context.Context`; `c.Request().Context()` is canceled
-  when the client goes away. Reported by: `compiler`.
+- **echo v4.16.6**: `echo.Context` is not a `context.Context`; `c.Request().Context()` is canceled
+  when the client goes away. Reported by: `compiler`. Without an `IPExtractor`, `c.RealIP()`
+  returned a forged `X-Forwarded-For` or `X-Real-IP` up to v4.16.2 and the TCP peer from v4.16.3
+  (behind a proxy, the proxy's address for every client: set `e.IPExtractor`). Up to v4.16.5,
+  `e.Static("/assets", root)` served `root/admin/x` for `/assetsadmin/x`; v4.16.6 answers 404.
+  Reported by: none — test or review.
 
 ## Gotchas
 
@@ -351,6 +373,7 @@ mux on a loopback address. Reported by: `golangci:gosec (opt-in)` G108 on a blan
 - Agent expects 301 for a missing trailing slash - toolchain 1.26 sends 307; a 1.25 build turned POST into GET.
 - Agent joins `r.PathValue` or a query value into a file path - `%2F`, `..` and symlinks leave the directory.
 - Agent decodes `r.Body` without `MaxBytesReader` and a second `Decode` - unbounded body, trailing data accepted.
+- Agent reads parameters with `r.URL.Query().Get` or `r.FormValue` without calling `ParseForm` first - past 10,000 parameters every value is `""` and the error is never seen.
 - Agent sets a header after `WriteHeader` or the first `Write` - it is dropped without a log.
 - Agent writes without a `Content-Type` - JSON goes out as `text/plain`, reflected input as `text/html`.
 - Agent sets cache or encoding headers before the handler can fail - `http.Error` keeps both, `writeError` the encoding.
@@ -358,6 +381,8 @@ mux on a loopback address. Reported by: `golangci:gosec (opt-in)` G108 on a blan
 - Agent reads `r.Pattern` outside `r.WithContext` or `StripPrefix` - every route is "".
 - Agent wraps a streaming handler in `TimeoutHandler` - nothing streams and a late panic vanishes.
 - Agent serves uploads with `FileServer` - dotfiles, symlinks out of the tree, HTML sniffed as `text/html`.
+- Agent uses chi `ClientIPFromXFF` up to v5.3.2, chi `RealIP`, or echo `c.RealIP()` without `e.IPExtractor` for rate limits or audit logs - a client picks its own IP (echo from v4.16.3: every client behind a proxy gets the proxy's).
+- Agent mounts echo `e.Static("/assets", root)` before v4.16.6 - `/assetsadmin/x` serves `root/admin/x`, a path no `/assets/` rule matches.
 - Agent imports `net/http/pprof` and serves a nil `Handler` - `/debug/pprof/cmdline` shows the command line.
 - Agent checks a redirect target with `strings.HasPrefix(next, "/")` - `//host` and `/\host` leave the site.
 
@@ -366,4 +391,5 @@ mux on a loopback address. Reported by: `golangci:gosec (opt-in)` G108 on a blan
 - Package [net/http](https://pkg.go.dev/net/http): [ServeMux](https://pkg.go.dev/net/http#ServeMux), [ResponseController](https://pkg.go.dev/net/http#ResponseController), [MaxBytesReader](https://pkg.go.dev/net/http#MaxBytesReader), [Error](https://pkg.go.dev/net/http#Error), [TimeoutHandler](https://pkg.go.dev/net/http#TimeoutHandler), [ServeContent](https://pkg.go.dev/net/http#ServeContent)
 - [Routing Enhancements for Go 1.22](https://go.dev/blog/routing-enhancements); redirect statuses in [net/http/server.go at go1.27.1](https://github.com/golang/go/blob/go1.27.1/src/net/http/server.go)
 - [os.Root](https://pkg.go.dev/os#Root), [Traversal-resistant file APIs](https://go.dev/blog/osroot), [net/http/pprof](https://pkg.go.dev/net/http/pprof), [mime.FormatMediaType](https://pkg.go.dev/mime#FormatMediaType)
-- [chi v5.3.2 mux.go](https://github.com/go-chi/chi/blob/v5.3.2/mux.go), [gin v1.12.0 Context](https://pkg.go.dev/github.com/gin-gonic/gin@v1.12.0#Context), [echo v4.16.0](https://pkg.go.dev/github.com/labstack/echo/v4@v4.16.0)
+- [chi v5.5.0 mux.go](https://github.com/go-chi/chi/blob/v5.5.0/mux.go) and [chi security advisories](https://github.com/go-chi/chi/security/advisories), [gin v1.12.0 Context](https://pkg.go.dev/github.com/gin-gonic/gin@v1.12.0#Context), [echo v4.16.6](https://pkg.go.dev/github.com/labstack/echo/v4@v4.16.6) and [echo releases](https://github.com/labstack/echo/releases)
+- [GODEBUG urlmaxqueryparams](https://go.dev/doc/godebug#go-126)
