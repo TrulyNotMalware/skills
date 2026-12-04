@@ -256,6 +256,10 @@ enable_error_code = ["ignore-without-code", "deprecated"]
   `ruff check --fix`, `ruff format` and `mypy`. Fixing or formatting first erases evidence: a
   missing comma between two strings in a list is merged into one literal and is not reported
   afterwards ([idioms](idioms.md#strings-numbers-and-time)).
+- In a uv project, `uv format` runs a Ruff that uv picks, not the locked one: with `ruff==0.16.10`
+  locked and installed, uv 0.13.12 downloaded Ruff 0.15.22 and formatted with it (offline with an
+  empty cache it fails). Run `uv run ruff format`, or `uv format --version <pinned>`, so that the
+  pinned Ruff does the formatting.
 - ruff and mypy overlap but neither replaces the other: `ANN` insists on `-> None` for every
   `__init__`, which mypy `strict` does only when no parameter is annotated; mypy rejects a bare
   `list` or `dict`, which ruff does not.
@@ -274,7 +278,7 @@ enable_error_code = ["ignore-without-code", "deprecated"]
   `requires-python` is lower, each tool needs the floor separately. mypy checks against the
   interpreter it runs under and pyright against the Python it finds (`python` on `PATH`, or
   `--pythonpath`); neither reads `requires-python`, so set mypy `python_version` and pyright
-  `pythonVersion` to the floor. ty reads `requires-python` (ty 1.0). ruff takes its target from
+  `pythonVersion` to the floor. ty reads `requires-python` (ty 1.0 and 1.1). ruff takes its target from
   `requires-python` unless `target-version` is set (3.11 when neither is, since ruff 0.17; 3.10
   before); with a higher `target-version` its unsafe fixes write `type X = ...` and `def f[T]`
   (`UP`) and, at `py315`, `lazy` imports (`TC`), which the floor cannot parse. ruff does not check
@@ -310,6 +314,7 @@ enable_error_code = ["ignore-without-code", "deprecated"]
 - Agent names an exception class `ConnectionError` or `TimeoutError` - `except ConnectionError` in that module and its importers no longer catches `ConnectionResetError`, and `except TimeoutError` misses `asyncio.timeout`.
 - Agent deprecates with `warnings.warn(..., DeprecationWarning)` and no `stacklevel=2` - nobody sees the warning outside a test run or `python -X dev`; even with it, only a main script's direct calls show it.
 - Agent relies on ruff `F811` to find a helper defined twice - definitions whose names start with `_` are skipped and the first one is dead code.
+- Agent formats a uv project with `uv format` - uv runs its own choice of Ruff (0.15.x with uv 0.13.12), not the locked one; use `uv run ruff format`.
 
 ## Official sources
 

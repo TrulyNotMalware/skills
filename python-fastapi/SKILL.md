@@ -3,7 +3,7 @@ name: python-fastapi
 description: >
   Conventions and pitfalls for Python + FastAPI backends (Pydantic v2, SQLAlchemy 2 async, pytest).
   Use when writing, reviewing, refactoring, or debugging FastAPI code: lifespan, Depends and yield
-  dependencies, routing, request and response models, def vs async def, middleware, Pydantic
+  dependencies, routing, request and response models, forms, def vs async def, middleware, Pydantic
   validators and settings, SQLAlchemy AsyncSession, transactions, MissingGreenlet, pagination,
   Alembic migrations, asyncio tasks, cancellation and timeouts, exception handlers, streaming,
   generator endpoints and JSON Lines, SSE, WebSockets, background jobs, httpx and retries, JWT auth,
@@ -36,20 +36,25 @@ httpx 0.29.0, httpx2 2.17.0, pytest 9.2.0, pytest-asyncio 1.5.0, sse-starlette 3
 opentelemetry-instrumentation-fastapi 0.66b3 (HTTP, ORM-on-SQLite, tooling and server claims run
 against real uvicorn on asyncio and uvloop, h11 and httptools; claims that need PostgreSQL 17,
 Redis 8.12, Docker or nginx re-run with asyncpg 0.32, redis-py 8.2 and arq 0.25 and 0.28; Kafka
-claims re-run with aiokafka 0.15 against Kafka 4.3, three brokers).
+claims re-run with aiokafka 0.15 against Kafka 4.3, three brokers),
+and extended 2026-12-04 on FastAPI 0.165.1 (0.146, 0.147, 0.150, 0.155, 0.161.1 and 0.162.0 for
+version boundaries), uvicorn 0.55.0, opentelemetry-sdk 1.45.3, python-jose 3.5.0, pytest-xdist
+3.8.0, pip 26.3 and uv 0.13.12 (the statements added that day; the passlib and bcrypt statements
+re-run on passlib 1.9.6 and bcrypt 5.1.0, except the hashing time; pydantic-settings 2.16.4 and httpx2 2.17.1 were
+installed, their statements not re-run).
 Version-bound statements in this skill and its references are tagged `(FastAPI 0.165)` or similar;
 when the project upgrades, re-check those first.
 
 | Component | Baseline | Notes |
 |---|---|---|
 | Python | 3.15 | From 3.14: lazy annotations (PEP 649), `asyncio.get_event_loop()` no longer creates a loop. 3.15: UTF-8 mode by default. Every stack package installs from cp315 wheels; older pins build from source (pydantic 2.13, uvloop 0.22, asyncpg 0.31) or fail (orjson 3.11) |
-| FastAPI | 0.165.x | Starlette 1.10; `Depends(scope=...)` from 0.121, `Depends(max_concurrency=...)` from 0.163, `max_body_size` from 0.164; native OpenTelemetry (`telemetry=`), whose exporter auto-setup needs `FASTAPI_OTEL_AUTO_CONFIGURE=true` from 0.143; fastapi-cli 0.0.34 |
+| FastAPI | 0.165.x | Starlette 1.10; `Depends(scope=...)` from 0.121, `Depends(max_concurrency=...)` from 0.163, `max_body_size` from 0.164, `form_limits` from 0.165 (not in 0.162 to 0.164); native OpenTelemetry (`telemetry=`), whose exporter auto-setup needs `FASTAPI_OTEL_AUTO_CONFIGURE=true` from 0.143; fastapi-cli 0.0.34 |
 | Pydantic | 2.14.x | pydantic-settings 2.16 |
 | SQLAlchemy | 2.1.x async | asyncpg 0.32; `greenlet` only through the `asyncio` extra |
 | Server | uvicorn 0.55 | `--workers` spawns, it does not fork |
 | HTTP client | httpx 0.29 | Starlette 1.10 prefers `httpx2` (2.17) for `TestClient`; `fastapi[standard]` installs both from 0.144; see testing |
 | Tests | pytest 9.2, pytest-asyncio 1.5 | anyio 4.16 underneath |
-| Auth | PyJWT 2.15, bcrypt 5.1 | passlib 1.7.4 does not work with bcrypt 5; passlib 1.9.5 does |
+| Auth | PyJWT 2.15, bcrypt 5.1 | passlib 1.7.4 does not work with bcrypt 5; passlib 1.9.5 and 1.9.6 do |
 | Messaging, cache | aiokafka 0.15, redis 8.2, arq 0.25 | the arq 0.25 worker does not start on Python 3.14 or 3.15 unless a loop is set first; arq 0.28 fixes it but requires `redis<6` (pip refuses it next to redis-py 8) |
 | Tooling | ruff 0.17, mypy 2.4, uv 0.13 | |
 | Where the project uses them | Alembic 1.20, tenacity 9.2, SQLModel 0.0.50, asyncer 0.0.20 | |
@@ -119,18 +124,18 @@ just to make a symptom disappear.
 | Task touches... | Read |
 |---|---|
 | App factory, `lifespan`, `Depends` and `yield` dependencies, `max_concurrency`, route order and trailing slashes, router prefixes, `app.frontend()`, response filtering and returned instances, `ORJSONResponse`, `def` vs `async def`, threadpool size, calling async code from `def`, middleware, context variables, annotations | [reference/fastapi-basics.md](reference/fastapi-basics.md) |
-| Pydantic v2 models, validators, coercion and strict mode, SQLModel table models, PATCH with `exclude_unset`, aliases, serialization, NaN, shared serializers, request body shapes, `BaseSettings`, environment variables, `NoDecode`, URL settings | [reference/pydantic-models.md](reference/pydantic-models.md) |
+| Pydantic v2 models, validators, coercion and strict mode, SQLModel table models, PATCH with `exclude_unset`, aliases, serialization and subclass instances, NaN, shared serializers, request body shapes, explicit `null`, forms, empty fields and checkboxes, optional parameter models, `BaseSettings`, environment variables, `NoDecode`, URL settings | [reference/pydantic-models.md](reference/pydantic-models.md) |
 | Async engine and session, commit and rollback, savepoints, connection pool, batch jobs and per-item savepoints, concurrent queries, relationship loading, pagination, `MissingGreenlet`, server defaults and `onupdate`, `Enum`/`JSONB`/datetime columns, Alembic migrations and autogenerate | [reference/sqlalchemy-async.md](reference/sqlalchemy-async.md) |
 | Background tasks and task ownership, cancellation, timeouts, `gather` vs `TaskGroup`, bounding fan-out, `to_thread`, executors and context variables, client disconnects, shutdown, Python 3.14+ loop API | [reference/asyncio-concurrency.md](reference/asyncio-concurrency.md) |
 | Exception handlers and matching, error body shape, `422` input echo, status codes without bodies, error headers | [reference/web-errors.md](reference/web-errors.md) |
 | `StreamingResponse`, generator endpoints and JSON Lines, Server-Sent Events, WebSockets and disconnect cleanup, `BackgroundTasks`, long-running jobs (`202` + status endpoint, enqueue after commit) | [reference/streaming-background.md](reference/streaming-background.md) |
 | Calling other services with `httpx`: client lifecycle, cookie jar, timeouts (per read, pool), exception hierarchy, retries and tenacity, redirects, streaming pass-through | [reference/http-clients.md](reference/http-clients.md) |
-| Bearer tokens and JWT verification, FastAPI security schemes, scopes and authorization, password hashing (bcrypt 5, passlib), request body size limits, CORS and CSRF, proxy headers and client IP, webhook signatures and dedupe, SSRF and user-supplied URLs | [reference/security.md](reference/security.md) |
-| Logging configuration and uvicorn loggers, structlog context, Prometheus labels, where to measure, multi-worker registries, OpenTelemetry (native and contrib, 0.143 auto-setup), health and readiness endpoints and their status codes and timeouts | [reference/config-observability.md](reference/config-observability.md) |
+| Bearer tokens and JWT verification, FastAPI security schemes, scopes and authorization, password hashing (bcrypt 5, passlib), request body size and form limits, `python-jose`, CORS and CSRF, proxy headers and client IP, webhook signatures and dedupe, SSRF and user-supplied URLs | [reference/security.md](reference/security.md) |
+| Logging configuration and uvicorn loggers, structlog context, Prometheus labels, where to measure, multi-worker registries, OpenTelemetry (native and contrib, 0.143 auto-setup, metric cardinality limit, span export timeout), health and readiness endpoints and their status codes and timeouts | [reference/config-observability.md](reference/config-observability.md) |
 | Kafka with `aiokafka`: producer lifecycle and `send` futures, idempotence, consumer groups and offsets, commits and redelivery, heartbeats and blocking, poison messages, transactional outbox | [reference/kafka-aiokafka.md](reference/kafka-aiokafka.md) |
 | Redis with `redis.asyncio`: client defaults, timeouts and retries, bytes vs str, TTL pitfalls, locks, pipelines, rate limits and failing closed; job queues (`arq`) | [reference/redis-cache-queues.md](reference/redis-cache-queues.md) |
-| pytest-asyncio modes and loop scopes, `TestClient` vs `AsyncClient`, lifespan in tests, `dependency_overrides`, database fixtures with rollback, what to assert; framework-free pytest and mock pitfalls are in python-style | [reference/testing.md](reference/testing.md) |
-| `pyproject.toml`, extras and dependency groups, lock files and uv (`--locked`, `--frozen`, `uv run`), ruff (`ASYNC`, `FAST`, `RUF006`), mypy with the pydantic plugin, uvicorn workers and proxy flags, `fastapi run`, container basics | [reference/packaging-tooling.md](reference/packaging-tooling.md) |
+| pytest-asyncio modes and loop scopes, `TestClient` vs `AsyncClient`, lifespan in tests, `dependency_overrides`, database fixtures with rollback, pytest-xdist, what to assert; framework-free pytest and mock pitfalls are in python-style | [reference/testing.md](reference/testing.md) |
+| `pyproject.toml`, extras and dependency groups, lock files and uv (`--locked`, `--frozen`, `uv run`, `uv format`, `uv check`), several package indexes and dependency confusion, ruff (`ASYNC`, `FAST`, `RUF006`), mypy with the pydantic plugin, uvicorn workers and proxy flags, `--root-path`, own signal handlers, `fastapi run`, container basics | [reference/packaging-tooling.md](reference/packaging-tooling.md) |
 
 ## Gotchas
 
@@ -195,12 +200,17 @@ own, longer list.
   that depends on the server - dependency, validation, streaming and shutdown defects never appear.
 - Agent proves task cleanup through `TestClient` - the client cancels leftover tasks itself when its
   loop closes, so a missing `owner.close()` stays invisible. See [testing](reference/testing.md#gotchas).
+- Agent installs its own SIGTERM handler in `lifespan` to flush telemetry before exit - it replaces
+  uvicorn's: the in-flight request gets `500` and the shutdown code never runs, or the process
+  ignores SIGTERM. See [packaging-tooling](reference/packaging-tooling.md#serving).
+- Agent declares a form checkbox as `bool = True` - an unchecked box sends nothing, so it can never
+  be `False`. See [pydantic-models](reference/pydantic-models.md#forms-and-parameter-models).
 
 ## Maintaining this skill
 
 When bumping the target versions: update the table above, then grep this directory for version tags
 (`FastAPI 0.`, `Starlette 1.`, `Pydantic 2.`, `SQLAlchemy 2.`, `Python 3.`, `pytest-asyncio`,
-`pytest 9`, `PyJWT`, `bcrypt`, `passlib`, `httpx 0.`, `httpx2`, `aiokafka`, `redis 8`, `arq`, `ruff 0.`, `uvicorn 0.`, `fastapi-cli`,
+`pytest 9`, `pytest-xdist`, `PyJWT`, `python-jose`, `bcrypt`, `passlib`, `pip 26`, `httpx 0.`, `httpx2`, `aiokafka`, `redis 8`, `arq`, `ruff 0.`, `uvicorn 0.`, `fastapi-cli`,
 `uv 0.`, `Alembic`, `alembic`, `tenacity`, `SQLModel`, `sqlmodel`, `asyncer`, `sse-starlette`,
 `structlog`, `prometheus-client`, `opentelemetry`, `respx`) and re-verify each tagged statement by
 running it.

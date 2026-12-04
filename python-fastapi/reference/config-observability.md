@@ -121,6 +121,15 @@ def configure_logging() -> None:
 - `Counter.labels(...)` creates the series on first use. Series for routes that were never hit
   do not exist, so a "rate of errors" query returns nothing rather than zero; initialise the
   label sets you alert on at startup.
+- With OpenTelemetry metrics, each metric stream keeps at most 2000 attribute sets; further sets
+  are added to one extra point labelled `otel.metric.overflow=true`, without an error or a log
+  line. With the default cumulative temporality, and for asynchronous instruments, the sets are
+  kept for the life of the process: after an unbounded label (a raw path, a user id) has filled
+  the stream, every new legitimate set also lands in the overflow point until a restart (2500
+  paths gave 2001 points, the overflow holding 500; a `/health` recorded afterwards had no point of
+  its own). Delta temporality starts each collection empty. The limit is set per view
+  (`View(instrument_name=..., aggregation_cardinality_limit=...)`) or per reader
+  (`cardinality_limits={Counter: ...}`); bound the labels first (opentelemetry-sdk 1.45.3).
 
 ## Tracing
 
@@ -159,7 +168,17 @@ def configure_logging() -> None:
 - Flush in `lifespan` (`provider.shutdown()` or `force_flush()` after the `yield`). The SDK's
   `atexit` flush runs on Ctrl+C in a single process, but **not on SIGTERM** (uvicorn re-raises the
   signal after the graceful shutdown), so with `--workers` and in containers the last batch is
-  lost without it.
+  lost without it. Do not install a SIGTERM handler for the flush
+  ([packaging-tooling](packaging-tooling.md#serving)).
+- The batch processor's export timeout bounds nothing: `BatchSpanProcessor(...,
+  export_timeout_millis=1000)` and `OTEL_BSP_EXPORT_TIMEOUT=1000` are accepted and unused. Against
+  a collector that accepts the connection and never answers, `provider.shutdown()` and
+  `provider.force_flush(timeout_millis=1000)` each took 10.0 s, the OTLP exporter's default, and
+  `force_flush` returned `True`. Only the exporter's timeout bounds them: `OTLPSpanExporter(timeout=2)`
+  or `OTEL_EXPORTER_OTLP_TIMEOUT=2` gave 2.0 s. The Python exporter reads that variable as
+  **seconds**: with `2000`, the milliseconds of the OpenTelemetry specification, `shutdown()` took 30.0 s and
+  `force_flush(timeout_millis=1000)` was still blocked after 60 s (opentelemetry-sdk and
+  exporter-otlp-proto-http 1.45.3). Set the exporter's timeout below the shutdown budget.
 
 ## Health and readiness
 
@@ -322,6 +341,8 @@ async def readyz(request: Request, response: Response) -> dict[str, str]:
 - Agent instruments FastAPI without setting a tracer provider - no spans, no error.
 - Agent uses `SimpleSpanProcessor` in a service - an export per span on the request path.
 - Agent relies on the SDK's `atexit` flush - it does not run on SIGTERM; flush in `lifespan`.
+- Agent bounds the span flush with `export_timeout_millis`, `OTEL_BSP_EXPORT_TIMEOUT` or `force_flush(timeout_millis=...)` - all ignored; a hung collector holds shutdown for the exporter's timeout (10 s by default); set the exporter's `timeout`.
+- Agent labels an OpenTelemetry metric with an unbounded value - after 2000 attribute sets everything new, legitimate labels included, folds into one `otel.metric.overflow` point; with cumulative temporality (the default) and for asynchronous instruments, until the process restarts.
 - Agent makes readiness depend on the database - every replica goes unready together.
 - Agent writes the health endpoint as a `def` - it queues behind slow threadpool work.
 - Agent lets a database error escape a health check - `500` instead of `503`, after 60 s (black-holed host), 30 s (exhausted pool) or never (a pooled connection to a server that stops answering; a new connect to it is `500` after 60 s).

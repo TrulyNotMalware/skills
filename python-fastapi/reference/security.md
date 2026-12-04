@@ -153,11 +153,11 @@ def verify_password(password: str, hashed: str) -> bool:
 - **passlib 1.7.4 is broken with bcrypt 5**: `CryptContext(schemes=["bcrypt"]).hash("pw")`
   raises the 72-byte `ValueError` for any password, because passlib's backend self-test
   (`detect_wrap_bug`) hashes an over-long secret at load. Every hash and verify call fails.
-  `passlib` 1.9.5 (a maintained fork now published under the same name) works with bcrypt 5.1:
-  hash, verify, `needs_update` and `deprecated="auto"` work, and it verifies hashes made with
-  1.7.4 and bcrypt 4. Like bcrypt 5 it raises `ValueError` for passwords over 72 bytes, in verify
-  too, also against hashes made before the upgrade. Pin `passlib>=1.9.5`, or call `bcrypt` (or
-  `argon2-cffi`) directly.
+  `passlib` 1.9.5 and 1.9.6 (a maintained fork now published under the same name) work with
+  bcrypt 5.1: hash, verify, `needs_update` and `deprecated="auto"` work, and they verify hashes
+  made with 1.7.4 and bcrypt 4. Like bcrypt 5 they raise `ValueError` for passwords over 72 bytes,
+  in verify too, also against hashes made before the upgrade. Pin `passlib>=1.9.5`, or call
+  `bcrypt` (or `argon2-cffi`) directly.
 - Hashing is CPU-bound: `bcrypt` at the default cost (12) took about 165 ms per hash or check
   (bcrypt 5.0.0 and 5.1.0, Apple silicon; slower CPUs take longer). In an `async def` handler that stalls every other request for that long;
   run it through `run_in_threadpool` or in a `def` handler
@@ -219,6 +219,13 @@ app.add_middleware(
   middleware that reads the body before routing: without an app limit a `BaseHTTPMiddleware`
   calling `await request.body()` buffered 32 MiB before the route answered `413` (FastAPI 0.165,
   uvicorn 0.55, h11 and httptools, asyncio and uvloop).
+- Form parsing (`Form()`, `File()`, `UploadFile`) has its own limits, whatever `max_body_size`
+  says: a text field over 1 MiB is a `400` (`Part exceeded maximum size of 1024KB.` in multipart;
+  a urlencoded value of exactly 1 MiB already gets `Field exceeded ...`), and so are more than 1000
+  fields or 1000 files. An uploaded file has no size limit (50 MiB accepted); only `max_body_size`
+  bounds it (`413`). Change the form limits with `form_limits={"max_part_size": ...,
+  "max_fields": ..., "max_files": ...}` on `FastAPI()`, `APIRouter()` or a route (FastAPI 0.165,
+  h11 and httptools; 0.150 to 0.162 applied the same defaults and have no `form_limits`).
 - Client addresses and scheme behind a proxy come from `X-Forwarded-*`; uvicorn trusts them only
   from `--forwarded-allow-ips` (default `127.0.0.1,::1`). With the wrong setting
   `request.client.host` is the proxy and `request.url.scheme` is `http`: `url_for` builds
@@ -459,6 +466,9 @@ async def fetch_public(url: str) -> httpx.Response:
 - Agent puts `HTTPBearer` in `FastAPI(dependencies=...)` - docs and mounts stay open; WebSocket routes under it (also under a router with that dependency) break with `500` on FastAPI 0.142 and 0.143 and answer `401` without an `Authorization` header from 0.144.
 - Agent upgrades to bcrypt 5 - users with passwords over 72 bytes can no longer log in.
 - Agent sets `max_body_size` on a route and reads the body in middleware - the middleware buffers any size first; set the app-level limit too.
+- Agent relies on `max_body_size` alone for a form that takes long text fields - any field over 1 MiB is a `400` from the form parser; raise `form_limits={"max_part_size": ...}`.
+- Agent relies on the form limits to bound uploads - files have no size limit there; set `max_body_size`.
+- Agent verifies JWTs with `python-jose` (as popular guides suggest) - `decode(..., audience="api")` accepts a token without `aud`, `decode()` without `algorithms=` succeeds, and a 5-byte HMAC key gets no warning (python-jose 3.5; PyJWT 2.15 raises `MissingRequiredClaimError`, raises `DecodeError`, and warns).
 - Agent treats `Security(dep, scopes=[...])` as enforcement - the dependency must compare scopes itself.
 - Agent sets `allow_origins=["*"]` with credentials - any origin gets credentialed access.
 - Agent sets `allow_origins` only - `POST` preflights fail with `400`.

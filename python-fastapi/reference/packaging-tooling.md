@@ -29,6 +29,43 @@ Contents: [Dependencies](#dependencies) · [Linting with ruff](#linting-with-ruf
   it), and `--no-dev` uninstalls the `dev` group, which `uv sync` otherwise installs. `uv export`
   includes the `dev` group unless given `--no-dev`, so a `requirements.txt` exported for
   production carries the test tools (uv 0.13).
+- `uv format` does not run the project's Ruff: with `ruff==0.16.10` locked and installed, uv
+  0.13.12 resolved its own default range (`>=0.15, <0.16`), downloaded Ruff 0.15.22 and formatted
+  with that; with an empty cache and `--offline` it fails (exit 2). Run `uv run ruff format` when
+  the project pins Ruff, or pass `uv format --version <pinned>`. `uv check` (experimental) runs
+  the project's ty only when ty is a project dependency or in the `dev` group; with ty in another
+  group (`lint`, synced with `--group lint`) uv ignored it and downloaded the newest `ty<2`
+  (ty 1.0.0 pinned, 1.1.0 run; uv 0.13.12).
+- **Two indexes, one package name (dependency confusion).** pip with `--index-url` and
+  `--extra-index-url` installs the highest version found on any of them: an internal
+  `acme-utils` 1.0.0 lost to a public 99.0.0, whichever index held which (pip 26.3). uv takes the
+  first index that has the package and checks `--extra-index-url` **before** `--index-url`: the
+  internal index as the extra one gave 1.0.0, the internal index as `--index-url` with the public
+  one as extra gave 99.0.0, and `--index-strategy unsafe-best-match` brings back pip's behaviour
+  (uv 0.13.12, the flag on `uv pip install`, `index-strategy` under `[tool.uv]` for `uv sync`). In
+  a uv project an internal index listed before the public one wins, but once it lacks the package
+  the resolution falls through to the public index. Pin each internal package the project depends
+  on directly to its index, so that the resolution fails instead:
+
+```toml
+[[tool.uv.index]]
+name = "internal"
+url = "https://pypi.internal.example/simple"
+explicit = true
+
+[tool.uv.sources]
+acme-utils = { index = "internal" }
+```
+
+- `[tool.uv.sources]` covers only the project's direct dependencies. With `acme-app` (internal,
+  pinned as above) requiring `acme-utils`, and `acme-utils` not in the project's `dependencies`,
+  `uv lock` took `acme-utils` 99.0.0 from the public index without a warning, also with its own
+  `sources` entry; an `explicit` index is not consulted for a package that reaches the resolver
+  only through another package. The same project without `explicit`, internal index listed
+  first, got 1.0.0 (uv 0.13.12). List every internal package, transitive ones included, in
+  `dependencies` with a `sources` entry (that gave 1.0.0), and check `uv.lock` for internal names
+  whose `source` is the public registry.
+
 - Development tools in `[dependency-groups]` (PEP 735) are not extras. When `dev` is a group,
   `pip install -e ".[dev]"` prints `WARNING: ... does not provide the extra 'dev'`, exits 0 and
   installs the project and its runtime dependencies but none of the group (pip 25.0.1, 25.2,
@@ -129,6 +166,11 @@ warn_required_dynamic_aliases = true
   `--forwarded-allow-ips` (default `127.0.0.1,::1`). In a container behind a load balancer the
   proxy's address is not loopback, so `request.client.host` is the proxy and
   `request.url.scheme` is `http` ([security](security.md#other-headers-and-hosts)).
+- Behind a proxy that strips a path prefix, give the prefix to the server: `uvicorn --root-path
+  /api` sets `scope["root_path"]`, so `url_for` and the OpenAPI `servers` carry `/api`.
+  `FastAPI(root_path=...)` is deprecated (FastAPI 0.146 and 0.165) and emits a
+  `FastAPIDeprecationWarning`, a `UserWarning`: `-W error::DeprecationWarning` lets it pass, while a
+  pytest run with `filterwarnings = error` fails where the app is built.
 - `--timeout-graceful-shutdown` bounds in-flight requests and background tasks at shutdown, not
   the `lifespan` shutdown code, which uvicorn awaits without any limit afterwards; without the
   flag uvicorn waits for requests and tasks without limit too, and Kubernetes then sends SIGKILL after
@@ -153,6 +195,26 @@ warn_required_dynamic_aliases = true
   (exit 137), and the lifespan shutdown never ran (uvicorn 0.55 in `python:3.15-slim` and
   `python:3.14-slim` on trixie, bash 5.2.37, `python:3.15-alpine`). Use the `exec` form, or
   `exec uvicorn ...` as the last command (stopped in 0.3-0.4 s, exit 0).
+- Do not take SIGTERM or SIGINT away from uvicorn (for example to flush telemetry, as popular
+  guides suggest). A handler installed in `lifespan` replaces uvicorn's own. Measured with one
+  request in flight in a single process (uvicorn 0.55, FastAPI 0.165; the uvicorn CLI on asyncio
+  and uvloop with SIGTERM and SIGINT, `uvicorn.run()` on asyncio with SIGTERM; every combination
+  behaved the same):
+
+| Own handler | It calls `sys.exit(0)` | In-flight request | `lifespan` shutdown code | Process |
+|---|---|---|---|---|
+| none | - | `200` | runs | ends by the re-raised SIGTERM (`-15`), or exits `0` after SIGINT |
+| `signal.signal` at import time, single process | yes or no | `200` | runs, then the handler runs | exits `0` |
+| `signal.signal` in `lifespan` | yes | `500` | skipped | exits `0` |
+| `loop.add_signal_handler` in `lifespan` | yes | `500` | skipped | exits `0` |
+| either of the two in `lifespan` | no | `200` | skipped | keeps serving until SIGKILL |
+
+  With `--workers 2` the worker imports the app after uvicorn installed its handlers, so the
+  import-time handler behaved like the `lifespan` rows: `500` and no shutdown code with
+  `sys.exit(0)`, and without it the workers kept serving until SIGKILL (`--reload` loads the app
+  in a child process the same way; from source, not run).
+  Flush in the `lifespan` shutdown code instead
+  ([config-observability](config-observability.md#tracing)).
 - When the image is built with `uv sync --no-dev` and started with `uv run ...`, uv syncs again
   before running and installs the `dev` group (uv 0.13, measured outside a container). That needs
   the network at startup and changes the environment that was built. Start with
@@ -188,6 +250,12 @@ warn_required_dynamic_aliases = true
 - Agent adds a package with `uv pip install` in a uv project - the next `uv sync` uninstalls it; use `uv add`.
 - Agent installs dev tools with `pip install -e ".[dev]"` when `dev` is a dependency group - a warning, exit 0, the dev tools are not installed; use `--group dev`.
 - Agent serves with `fastapi run` when the app streams or runs background tasks - there is no way to pass `--timeout-graceful-shutdown`, `--limit-concurrency` or a log config, and `UVICORN_*` variables are ignored.
+- Agent installs a SIGTERM handler in `lifespan` (`signal.signal` or `loop.add_signal_handler`) to flush before exit - it replaces uvicorn's: in-flight requests get `500` and the shutdown code is skipped, or, if the handler does not exit, the process ignores SIGTERM until SIGKILL.
+- Agent adds a public index as `--extra-index-url` next to an internal one with pip - the highest version on either index wins; a public package with the internal name is installed.
+- Agent passes the internal index as `--index-url` and the public one as `--extra-index-url` to uv - uv checks the extra index first; pin internal packages with an `explicit` index and `[tool.uv.sources]`.
+- Agent pins only the direct internal dependency with `[tool.uv.sources]` - an internal package it requires resolves from the public index without a warning; declare transitive internal packages as direct dependencies too.
+- Agent runs `uv format` in a project that pins Ruff - uv downloads its own Ruff (0.15.x with uv 0.13.12); format with `uv run ruff format`.
+- Agent passes `root_path=` to `FastAPI()` - deprecated (FastAPI 0.146 and 0.165); the `UserWarning` fails `filterwarnings = error` test runs; use the server's `--root-path`.
 
 ## Official sources
 
