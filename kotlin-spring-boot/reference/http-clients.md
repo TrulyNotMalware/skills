@@ -108,8 +108,11 @@ val items: List<Item> = restClient.get().uri("/items").retrieve().body<List<Item
   decide explicitly what an empty body means.
 - `retrieve()` throws for error statuses: `HttpClientErrorException` (4xx) and
   `HttpServerErrorException` (5xx), both `RestClientResponseException` with status, headers, and body.
-  I/O problems, including timeouts, surface as `ResourceAccessException`. Handle these three
-  categories differently (4xx: usually not retryable; 5xx and I/O: maybe, see below).
+  I/O problems while sending the request or waiting for the response, timeouts included, surface as
+  `ResourceAccessException`. An `IOException` while the body is converted (`retrieve().body(...)`,
+  `bodyTo(...)` inside `exchange { }`) is wrapped in a plain `RestClientException` instead (Framework
+  7.1.0 bytecode; measured for an interrupted read, below). Handle these categories differently (4xx:
+  usually not retryable; 5xx and I/O: maybe, see below), and match a body-read failure by its cause.
 - Map remote failures into your own errors at the client boundary with
   `.onStatus({ it.is4xxClientError }) { _, response -> throw PartnerRejected(response.statusCode, response.body.readAllBytes().decodeToString()) }`
   or a `try`/`catch` around the call. The first matching `onStatus` handler wins and the default error
@@ -231,6 +234,21 @@ class PricingGateway(private val pricingRestClient: RestClient) {
   7.1.0 with the same result; `jetty` and `reactor` not run). `ClientHttpResponse.close()` reads the rest of the body before closing on the `simple`, `jdk`,
   `http-components` and (from source) `reactor` transports, so a watchdog must close the body stream,
   never the response.
+- **Interrupting the reading thread also unblocks an `ofInputStream()` body, and it arrives as an
+  `IOException`.** On raw `HttpClient`, the blocked read threw `IOException` (message
+  `java.lang.InterruptedException`, cause `InterruptedException`) with the interrupt flag set again
+  (JDK 21.0.13 and 25.0.5, platform and virtual threads; that the JDK closes the stream first is from
+  the JDK 25 source). `RestClient` on the `jdk` transport, read with
+  `retrieve().body(String::class.java)`, surfaced the same chain as
+  `RestClientException: Error while extracting response for type [...]` (Framework 7.1.0; `simple` and
+  `http-components` not run). Reads inside `exchange { }` were not run; from the Framework 7.1.0
+  bytecode, an `IOException` from reading the body stream directly there becomes a
+  `ResourceAccessException`, the type retry policies usually treat as transient, while `bodyTo(...)`
+  goes through the same conversion as `retrieve()` and throws `RestClientException`.
+  A `catch` that retries or reports this as a transport failure must check
+  `Thread.currentThread().isInterrupted` first; on a platform thread, a retried `send` with the flag
+  still set threw `InterruptedException` at once. The kotlin-style skill (exceptions) has the catch
+  block.
 - Bound what you buffer: maximum line or event size, maximum total size, and build text with a
   `StringBuilder` (not `+=` on a `String` in a loop).
 - Close the body on every path (`use { }` on the stream). An abandoned stream holds its connection.
@@ -279,6 +297,7 @@ class PricingGateway(private val pricingRestClient: RestClient) {
 - Agent returns an empty list when the upstream call fails - "no data" and "could not ask" become indistinguishable.
 - Agent relies on a read timeout for a streaming body - depending on the client it bounds only the headers, only each read (trickles never time out), or the whole stream (long SSE streams are cut off).
 - Agent closes the `ClientHttpResponse` from a watchdog thread - on most transports `close()` drains the body first and blocks; closing the body stream unblocked the reader only on the JDK transport.
+- Agent treats every `IOException` from a JDK `HttpClient` body read as a transport failure - an interrupt arrives as one, with the flag set again; check `isInterrupted` before retrying or logging.
 
 ## Official sources
 

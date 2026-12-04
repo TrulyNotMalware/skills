@@ -79,7 +79,11 @@ right but wrong together. This skill is the order of work that catches those bef
 9. **Propagate corrections.** When a finding changes a claim in documentation, fix every place
    the claim appears (summary, headings, tables, checklists, Gotchas, index pages), not only the
    paragraph the reviewer cited. Hold the correction to the same evidence standard as the
-   original claim: state the condition you verified, not its opposite generalization.
+   original claim: state the condition you verified, not its opposite generalization. When the
+   claim is a criterion that sorts items into two treatments ("jobs that do X are split", "calls
+   that do Y are retried"), look for a counterexample on each side before writing it (check every
+   item when they can be listed): an item that meets the criterion but is treated the other way,
+   and one treated this way without meeting it.
 
 ## References
 
@@ -111,6 +115,9 @@ for one configuration only. Scripted bulk edits need an anchor assertion per rep
   and a Gotcha.
 - Agent corrects an overstatement with the opposite overstatement - the correction is not held to
   the evidence standard of the original claim.
+- Agent writes a sorting criterion into a rule from the examples that suggested it ("jobs that do X
+  are split") - the criterion can fail on both sides (an item that meets it is not split, a split
+  item does not meet it); look for a counterexample on each side first.
 - Agent reviews each fix alone - a fix meets an existing branch or another fix and produces a
   duplicate send or a lost event. See [interactions](reference/interactions.md).
 - Agent's new test sets up the mechanism it is meant to check (a deferral scope, a transaction, a
