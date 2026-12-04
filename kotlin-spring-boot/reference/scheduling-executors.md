@@ -179,7 +179,9 @@ fun mailExecutor(builder: ThreadPoolTaskExecutorBuilder): ThreadPoolTaskExecutor
 - Do not assert timing with `Thread.sleep` in unit tests; trigger the service method instead. Where the
   schedule itself matters, poll with a timeout (Awaitility or Kotest `eventually`).
 - Context tests run the jobs on their own unless a property gate turns scheduling off in tests; see
-  [testing](testing.md#transactions-time-and-concurrency-in-tests).
+  [testing](testing.md#transactions-time-and-concurrency-in-tests). A cached context's jobs stop while
+  a test class with another context runs and start again when it is reused (Framework 7 context
+  pausing, same section).
 
 ## Gotchas
 

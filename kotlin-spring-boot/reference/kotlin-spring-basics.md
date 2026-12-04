@@ -194,6 +194,14 @@ data class SlackProperties(
   secrets, or keep secrets out of the properties class.
 - Blank is not missing. `bot-token: ""` binds successfully to a non-null `String`. Use
   `@field:NotBlank` for anything that must have content.
+- **`lateinit var` properties fail late.** A mutable properties class translated from a JavaBean
+  (`class AppProperties { lateinit var url: String }`) starts with the key missing, and the first
+  read throws `UninitializedPropertyAccessException`, in whatever code path reads it first.
+  `var url: String = ""` starts just as quietly with a blank value. With the key absent, the
+  constructor-bound `data class` above fails at startup instead (`ConfigurationPropertiesBindException`,
+  root cause `NullPointerException: Parameter specified as non-null is null`), and so does a
+  `lateinit var` with `@Validated` and `@field:NotBlank` (`BindValidationException`) (Boot 4.2.0,
+  measured).
 - Durations and sizes: use `Duration`/`DataSize` types so `5s`, `200ms`, `10MB` bind with units.
 - Profile documents override key by key, not as whole files. A list set in a profile replaces the
   base list entirely, while maps merge per key. Check the effective value
@@ -255,7 +263,24 @@ Rules:
   object fields (`elements()`/`fields()` were the Jackson 2 names).
 - With the Kotlin module, a missing JSON field for a non-null constructor parameter without a
   default fails deserialization (400 in MVC). A parameter with a default gets the default. Decide
-  per field whether "absent" means error or default; do not make everything nullable.
+  per field whether "absent" means error or default; do not make everything nullable. **Except with
+  `spring.jackson.use-jackson2-defaults=true`:** a missing or `null` value for a non-null `Int`,
+  `Long`, `Boolean` or `Double` then binds as `0`/`false` with a 200 (nested objects too), and `null`
+  for `val n: Int = 5` binds `0`, not `5`. `String` and other reference types still fail (Boot 4.2.0,
+  measured over HTTP).
+- **Boot 4.2 keeps Jackson 3's changed defaults.** With `spring.jackson.use-jackson2-defaults` at its
+  default (`false`), the Boot mapper accepts unknown properties and writes dates as ISO strings, as
+  before, but these Jackson 3 defaults reach the HTTP API (Boot 4.2.0, measured over HTTP; `true`
+  restores the Jackson 2 behavior for each):
+  - Content after the JSON value is rejected (`FAIL_ON_TRAILING_TOKENS`): `{"n":1} {"n":2}` or
+    `{"n":1}x` gets a 400 (trailing whitespace is fine). Jackson 2 defaults read the first value and
+    ignored the rest.
+  - Properties outside the constructor (body `var`s, getters) are written alphabetically
+    (`SORT_PROPERTIES_ALPHABETICALLY`). Constructor properties still come first, in declaration order
+    (`SORT_CREATOR_PROPERTIES_FIRST`). A consumer or snapshot test that compares JSON text sees a
+    reordered document; `@JsonPropertyOrder` pins the order where it is part of the contract.
+  - `null` for a primitive fails (`FAIL_ON_NULL_FOR_PRIMITIVES`), which is what keeps the `0`
+    above from happening.
 - `null` sent explicitly for a non-null parameter with a default also fails unless the module is
   configured otherwise. Test the contract with a real request.
 - PATCH-style endpoints need three states (absent, explicit `null`, value). Ordinary nullable DTO
@@ -268,6 +293,12 @@ Rules:
   not. Serializing `LocalDateTime` across services or into Kafka silently depends on each side's zone.
 - Kafka, Redis, and HTTP-client code often builds its own mapper. A global customization does not
   reach a private `JsonMapper.builder()` instance. Check which mapper the failing boundary uses.
+- A private Jackson 3 mapper starts from Jackson 3's defaults, not Boot's, and **accepts unknown
+  properties**: `FAIL_ON_UNKNOWN_PROPERTIES` is `false` for `JsonMapper.builder().build()` and
+  `JsonMapper.shared()` (jackson-databind 3.1.8; Jackson 2's `ObjectMapper()` had it `true`). Code
+  ported from Jackson 2 that relied on the mapper to reject unexpected or misspelled fields now
+  ignores them; enable the feature on the builder where strictness is the contract. The sorting,
+  trailing-token and primitive-null defaults above are on in such a mapper too.
 
 ## Spring's Kotlin extensions
 
@@ -317,8 +348,11 @@ Spring MVC honours Kotlin default values for optional handler parameters
 - Agent makes a required constructor dependency nullable or wraps it in `ObjectProvider` to get past a startup failure - the missing bean surfaces later or never; find out why it is missing.
 - Agent trusts the binder to fail on `bot-token: ${SLACK_TOKEN}` when the variable is unset - `@ConfigurationProperties` binds the literal `${SLACK_TOKEN}` string (`@Value` fails fast); reject the literal with a constraint or an `init` check.
 - Agent uses a non-null `String` property to require a value - `""` binds fine; add `@field:NotBlank`.
+- Agent writes a `@ConfigurationProperties` class with `lateinit var` fields - a missing key still starts the application, and the first read throws `UninitializedPropertyAccessException`; use the constructor-bound `data class`, or `@Validated` with `@field:NotBlank`.
 - Agent leaves the generated data-class `toString()` on a properties class that holds secrets - it prints every field into logs and error messages; override it or keep secrets out.
 - Agent writes `@NotBlank` or `@Valid` on a constructor property below Kotlin 2.4 without `-Xannotation-default-target=param-property` - the annotation lands on the parameter only and Bean Validation ignores it; write `@field:` explicitly.
 - Agent marks a nested properties class without `@Valid` - its constraints are never checked, even when the nested object comes from its default value.
 - Agent puts transactional or cached work in a constructor, `init` block, or `@PostConstruct` - it runs on the raw target without proxy advice; use an `ApplicationReadyEvent` listener or an explicit call.
 - Agent names a file-level logger `logger` in a class extending `ResponseEntityExceptionHandler` - the inherited `protected val logger` shadows it, and `logger.info { "..." }` still compiles and logs the lambda object; use `log`.
+- Agent sets `spring.jackson.use-jackson2-defaults=true` to get Boot 3 behavior back - a missing or `null` value for a non-null `Int`/`Long`/`Boolean` then binds as `0`/`false` without an error; add request tests for missing primitives first.
+- Agent compares JSON output as text after a Boot 4 upgrade, or relies on a private `JsonMapper.builder()` to reject unknown fields - Jackson 3 sorts non-constructor properties alphabetically and its own default accepts unknown properties; pin with `@JsonPropertyOrder` and enable `FAIL_ON_UNKNOWN_PROPERTIES` explicitly.

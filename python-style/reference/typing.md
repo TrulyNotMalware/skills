@@ -55,7 +55,7 @@ def test_bump() -> None:
   `@contextmanager`/`@asynccontextmanager` is annotated as the generator it is,
   `Generator[T]`/`AsyncGenerator[T]`, not as a context manager. Current typeshed deprecates the
   `Iterator`/`AsyncIterator` overloads of both decorators: ty reports `deprecated` by default and
-  exits 1 (ty 1.0), pyright does in strict mode or with `reportDeprecated` on (pyright
+  exits 1 (ty 1.0 and 1.1), pyright does in strict mode or with `reportDeprecated` on (pyright
   1.1.414), ruff `UP052` flags it (preview). mypy 2.3 and 2.4 bundle older stubs and accept both
   spellings.
 - When a caller needs `close()`/`aclose()`, say so: a generator the caller wraps in
@@ -295,7 +295,8 @@ def open_mode(mode: Literal["r", "w"]) -> str:
 
 ## When the project uses ty or pyright
 
-Measured with ty 1.0.0 and pyright 1.1.414 against `mypy --strict` (mypy 2.4.1), on Python 3.15.
+Measured with ty 1.0.0 and pyright 1.1.414 against `mypy --strict` (mypy 2.4.1), on Python 3.15;
+the ty statements re-run on ty 1.1.0 with the same result.
 All three report a missing return, `int = None`, a misspelled `TypedDict` key, `@override`
 without a base method, a member missed before `assert_never`, `aclosing()` of an `AsyncIterator`,
 `Final` reassignment, a `NewType` mix-up, an unresolved import inside a function and an unawaited
@@ -329,14 +330,14 @@ coroutine (a warning in ty). These differ:
   `unresolved-attribute` is `missing-attribute`, `invalid-key` is `invalid-typed-dict-key`, and a
   missing return is `invalid-implicit-return`. An old name in a `ty: ignore[...]` comment or in the
   configuration still applies, with a `renamed-rule` warning; `ty explain rule` lists the current
-  names. A warning makes `ty check` exit 1 (ty 1.0, as in 0.0.92), so `--error-on-warning`,
+  names. A warning makes `ty check` exit 1 (ty 1.0 and 1.1, as in 0.0.92), so `--error-on-warning`,
   offered as the counterpart of `mypy --strict` (as popular guides suggest), adds no check.
 
 ## Gotchas
 
 - Agent leaves a helper or a test completely unannotated because the types are "obvious" - mypy skips its body unless `check_untyped_defs` is enabled directly or through `strict`.
 - Agent annotates an async generator as `AsyncIterator[T]` and a caller wraps it in `contextlib.aclosing` or binds it to an `AsyncGenerator` protocol - mypy `type-var`/protocol mismatch; write `AsyncGenerator[T]` when `aclose()` is part of the contract.
-- Agent annotates a `@contextmanager` function `-> Iterator[T]` - current typeshed deprecates that overload; ty fails the run (`deprecated`, ty 1.0) and ruff `UP052` flags it (preview); write `Generator[T]`.
+- Agent annotates a `@contextmanager` function `-> Iterator[T]` - current typeshed deprecates that overload; ty fails the run (`deprecated`, ty 1.0 and 1.1) and ruff `UP052` flags it (preview); write `Generator[T]`.
 - Agent omits `-> None` on an `__init__` that has annotated parameters - mypy `strict` accepts it, the rule of this skill does not; ruff `ANN204` reports it.
 - Agent types a decorator as `Callable[..., R]` - calls of every decorated function lose their argument checks; use `Callable[P, R]`.
 - Agent imports `ClassVar` only under `TYPE_CHECKING` - the dataclass turns the class variable into a field.

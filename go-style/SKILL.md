@@ -25,11 +25,13 @@ reports each one. Read the matching reference before writing or reviewing code i
 
 Verified 2026-10-08 by running code on these versions; re-verified 2026-10-26 on go1.27.3/1.26.10,
 staticcheck 2026.2.2, golangci-lint v2.15.0, gopls v0.24.0; re-verified 2026-12-03 on
-go1.27.4/1.26.11 (darwin/arm64) with the same tools.
+go1.27.4/1.26.11 (darwin/arm64) with the same tools; the patch-release table verified 2026-12-04
+on go1.27.0/1.27.1/1.27.2/1.27.4 and go1.26.0/1.26.8/1.26.9/1.26.11, the removed GODEBUG settings
+and the synctest sleep rule on go1.27.4 and go1.26.11.
 
 | Component | Baseline | Notes |
 |---|---|---|
-| Go toolchain | 1.27.4 (supported line: 1.26.11) | Older toolchains were used only for the version matrices |
+| Go toolchain | 1.27.4 (supported line: 1.26.11) | Use at least 1.27.2 or 1.26.9: go1.27.0–1.27.1 have a vet, a JSON, a `go fix` and two net/http bugs, and 1.26 patches before 1.26.9 have the vet bug ([patch releases](reference/versions-tools.md#patch-releases)). Older toolchains were used only for the version matrices |
 | go.mod `go` line | 1.26 | Rules for other lines are tagged; `go mod init` writes the toolchain's own version (`go 1.27.4`) |
 | staticcheck | 2026.2.2 (v0.8.2) | The CLI runs no QF checks; SA5011 no longer exists. 2026.2.1 fails on toolchains from 1.27.2 ("export data version 5 is greater than maximum supported version 4") |
 | golangci-lint | v2.15.0 | Config `version: "2"`; default output hides issues |
@@ -127,7 +129,7 @@ convention; otherwise use these.
 
 | Task touches... | Read |
 |---|---|
-| go.mod `go`/`toolchain`/`godebug` lines, GODEBUG, version-gated behaviour (loop variables, ServeMux patterns, timers, `rand.Seed`, `panic(nil)`, `slices.Delete`), stdversion, `go fix`, what vet, `go test`, staticcheck, golangci-lint and gopls each run, a golangci-lint config, the "Reported by" labels | [reference/versions-tools.md](reference/versions-tools.md) |
+| go.mod `go`/`toolchain`/`godebug` lines, GODEBUG (and the settings Go 1.27 removed), version-gated behaviour (loop variables, ServeMux patterns, timers, `rand.Seed`, `panic(nil)`, `slices.Delete`), bugs in early patch releases, stdversion, `go fix`, what vet, `go test`, staticcheck, golangci-lint and gopls each run, a golangci-lint config, the "Reported by" labels | [reference/versions-tools.md](reference/versions-tools.md) |
 | Errors (wrapping, `errors.Is`/`As`/`AsType`, `Join`, sentinels and types, messages, handling once), typed nil, panic and recover, defer, `os.Exit`/`log.Fatal`, shadowed `err` | [reference/errors-control.md](reference/errors-control.md) |
 | Interfaces and embedding, method values, slices (`append` aliasing, range copies, nil vs empty), maps, strings and runes, integer overflow and conversions, durations and `time.Time`, `encoding/json`, `bufio.Scanner` | [reference/types-data.md](reference/types-data.md) |
 | Goroutine lifetime and leaks, channels and `select`, `context`, timers, `sync` (mutexes, `WaitGroup`, `Once`, atomics), errgroup, concurrent maps, the race detector | [reference/concurrency.md](reference/concurrency.md) |
@@ -141,6 +143,7 @@ says which tool, if any, reports each one.
 
 - Agent applies a "since Go 1.22" rule by toolchain - the `go` line decides: a go 1.21 module still shares loop variables, and a go 1.21 main module 404s on `"GET /items/{id}"`. See [versions-tools](reference/versions-tools.md#matrices).
 - Agent runs `go test` and reports the code as vet-clean - copylocks, lostcancel and loopclosure are not in its subset.
+- Agent trusts a clean `go vet ./...` from go1.27.0–1.27.1 or a 1.26 toolchain before 1.26.9 - after an earlier `go vet` of one package, its dependencies report nothing from the cache. See [versions-tools](reference/versions-tools.md#patch-releases).
 - Agent reads golangci-lint's default output as complete - one issue per line and capped counts. See [versions-tools](reference/versions-tools.md#what-each-tool-runs).
 - Agent returns a nil `*MyError` as `error` - callers see a non-nil error. See [errors-control](reference/errors-control.md#typed-nil).
 - Agent wraps with `%v` where callers match the cause, or compares wrapped errors with `==` - matching silently stops working.
@@ -161,4 +164,5 @@ When bumping versions: update the table above, re-run the tool matrices in
 `reference/versions-tools.md` first (vet's analyzers, the `go test` subset, `go tool fix help`,
 golangci-lint defaults), then grep for `go ≥`, `main go ≥`, `toolchain ≥`, `1.27`, `1.28`,
 `GODEBUG`, `GOEXPERIMENT`, `SA`, `golangci`, `gopls`, `go fix` and `x/sync` and re-run each tagged
-statement.
+statement. When a new patch release fixes a silent bug, add it to the patch-release table with a
+run on both sides of the fix, and raise the minimum patch in the table above.

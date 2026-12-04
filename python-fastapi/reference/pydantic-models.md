@@ -9,7 +9,8 @@ unchecked.
 Contents: [What is and is not validated](#what-is-and-is-not-validated) ·
 [Type coercion](#type-coercion) · [Partial updates (PATCH)](#partial-updates-patch) ·
 [Aliases and naming](#aliases-and-naming) · [Serialization](#serialization) ·
-[Request bodies in FastAPI](#request-bodies-in-fastapi) · [Settings](#settings) ·
+[Request bodies in FastAPI](#request-bodies-in-fastapi) ·
+[Forms and parameter models](#forms-and-parameter-models) · [Settings](#settings) ·
 [Gotchas](#gotchas)
 
 ## What is and is not validated
@@ -17,6 +18,7 @@ Contents: [What is and is not validated](#what-is-and-is-not-validated) ·
 | Situation | Default behavior |
 |---|---|
 | Field default (`n: int = "x"`) on a `BaseModel` | not validated; the instance holds `"x"` (`BaseSettings` validates defaults) |
+| Default of a FastAPI request parameter (`limit: Annotated[int, Query(ge=1)] = 0`) | not validated: an omitted `limit` is `0`, `?limit=0` is `422` (FastAPI 0.150 to 0.165; 0.146 and 0.147 validated it, `422`) |
 | Assignment after creation (`m.n = "x"`) | not validated |
 | Unknown input field (`nmae=` instead of `name=`) | silently dropped (`extra="ignore"`) |
 | `field_validator` on a field that uses its default (`BaseModel`) | does not run |
@@ -141,6 +143,12 @@ assert changes(ItemUpdate.model_validate({})) == {}
   wrong-typed field is reported under whichever key the client sent, and a missing field still
   under the alias. Tests that assert on `loc` with field names break when an alias generator is
   added.
+- Field-level metadata (`alias`, `default`, `deprecated`) inside **one member** of a union is
+  ignored: with `page_size: Annotated[int, Field(alias="pageSize")] | None = None` the field has no
+  alias, `{"pageSize": 9}` gives `page_size=None`, and dumps use `page_size`. The only signal is an
+  `UnsupportedFieldAttributeWarning` when the class is defined; constraints (`gt=0`) in the same
+  place still apply. Put `Annotated` around the whole union:
+  `Annotated[int | None, Field(alias="pageSize")] = None` (Pydantic 2.14).
 
 ## Serialization
 
@@ -162,6 +170,15 @@ assert changes(ItemUpdate.model_validate({})) == {}
   object with a `__dict__` is sent as all of its attributes, private ones included. Only objects
   without `__dict__` (`__slots__`, `object()`) or with an unencodable attribute fail with `500`.
   Declare a response model so the encoding is the same everywhere.
+- A field typed as a base model that holds a subclass instance is dumped as the **base**:
+  `Owner(pet=Dog(name="rex", barks=True)).model_dump()` gives `{"pet": {"name": "rex"}}`, and so do
+  `model_dump_json()`, a FastAPI response and a `list[Animal]` response, although `owner.pet` is
+  still a `Dog`. Input does the same: a dict with `barks` validates as `Animal` and drops it. Keep
+  the subclass fields with a discriminated union of the concrete models (input too), a generic
+  model (`class Owner[P: Animal](BaseModel)` with `pet: P`, built as `Owner(pet=dog)`;
+  `Owner[Animal](pet=dog)` dumps the base again), `SerializeAsAny[Animal]` on the field,
+  or `ConfigDict(polymorphic_serialization=True)` on the base; `model_dump(serialize_as_any=True)`
+  fixes one call only (Pydantic 2.14, FastAPI 0.165).
 - `SecretStr` is masked in `repr`, `str`, `model_dump(mode="json")` and `model_dump_json()`
   (`"**********"`); `model_dump()` in Python mode returns the `SecretStr` object itself, which
   `json.dumps` cannot encode. An empty secret dumps as `""`, not as the mask. Reading the value
@@ -210,6 +227,10 @@ class Event(BaseModel):
 - A scalar parameter next to a body model is a query parameter. `Annotated[str, Body()]` puts it
   into the body, and then the body is keyed: `{"item": {...}, "note": "n"}`. As the **only** body
   parameter, `Annotated[str, Body()]` expects a bare JSON string (`"n"`), not `{"note": "n"}`.
+- An explicit JSON `null` for a body parameter that has a default but is not nullable is a `422`
+  (`int_type`), not the default: `n: Annotated[int, Body(embed=True)] = 5` answers `{"n": null}`
+  with `422` and `{}` with `n=5` (FastAPI 0.155 and 0.165). On 0.146 to 0.150 the `null` fell back to
+  the default, also for `int | None`. Declare `int | None` where clients send `null`.
 - `Annotated[Item, Query()]` reads a model from the query string. From FastAPI 0.160, a model with
   `extra="forbid"` also rejects the other query parameters the same handler declares: with
   `page: int = 1` next to the model, `?limit=1&page=2` answers `422 extra_forbidden` at
@@ -228,6 +249,31 @@ class Event(BaseModel):
   fields from"), which looks like a validation problem of the payload (FastAPI 0.165).
 - JSON literals `NaN`, `Infinity` or `1e999` sent by a client for a field that rejects them (an
   `int`, a `str`) crash the `422` handler itself (the error's `input` is not JSON-serializable): the client gets `500`.
+
+## Forms and parameter models
+
+- In form data (`Form()` parameters or a model declared with `Form()`), an **empty** value
+  (`name=`) counts as missing: a required `str` answers `422 missing` (urlencoded and multipart
+  alike), a field with a default gets the default and is left out of `model_fields_set`, and
+  `str | None` becomes `None`. Empty strings inside a `list[str]` field are kept (`tags=&tags=a`
+  gives `["", "a"]`) (FastAPI 0.150 and 0.165; 0.147 kept `""` in a form model).
+- A browser sends nothing for an unchecked checkbox. A form `bool` without a default is then a
+  `422`, and `bool = True` can never be switched off: unchecked and checked both arrive as `True`.
+  Declare checkboxes `bool = False` (FastAPI 0.162 and 0.165). FastAPI 0.147, 0.150, 0.155 and
+  0.161 turned every omitted form `bool` into `False` instead, required ones and those defaulting
+  to `True` or `None` included; 0.146 and 0.162 apply the default.
+- Form parsing has its own size and count limits, separate from `max_body_size`
+  ([security](security.md#other-headers-and-hosts)).
+- An optional parameter model, `filters: Annotated[Filters | None, Query()] = None`, is `None`
+  when the request carries none of its fields; one field sent makes the others required
+  (`?status=a` is `422 missing` for `limit`). An optional `Header()` model with `extra="allow"` is
+  never `None`: every request has headers (`host`, `user-agent`), and they all land in it; without
+  `extra="allow"` it is `None` until one of its fields is sent (FastAPI 0.161 and 0.165. On
+  0.146 to 0.155 an optional query model fails at startup with `AssertionError`, and an optional
+  `Header()` model is accepted but stays `None` even when its header is sent).
+- Two parameter models of one handler that declare the same field name both read it, each with its
+  own type: `?limit=5` gives `5` to an `int` field and `"5"` to a `str` field, and `?limit=x` fails
+  only the `int` one (FastAPI 0.161 and 0.165).
 
 ## Settings
 
@@ -359,6 +405,13 @@ class Settings(BaseSettings):
 - Agent splits a comma-separated setting in a `mode="before"` validator without `NoDecode` - startup fails with `SettingsError`.
 - Agent appends paths to an `HttpUrl` setting with an f-string - a bare host gains a `/`; the request goes to `//path` and gets `404`.
 - Agent uses a SQLModel `table=True` model as a request body or builds one from unvalidated data - nothing is validated; wrong types and missing required fields pass silently.
+- Agent stores a subclass instance in a field or list typed as the base model - `model_dump()`, `model_dump_json()` and the response drop the subclass fields; use a discriminated union, `SerializeAsAny` or `polymorphic_serialization=True`.
+- Agent writes `Annotated[int, Field(alias="x")] | None` - the alias (or default, or `deprecated`) is ignored with only a warning at class definition; wrap the whole union.
+- Agent gives a request parameter a default that breaks its own constraint (`Query(ge=1)] = 0`) - the default is used unchecked (FastAPI 0.150 to 0.165).
+- Agent expects a JSON `null` to fall back to a body parameter's default - `422` unless the type allows `None` (FastAPI 0.155 to 0.165).
+- Agent declares a form checkbox as `bool = True` - an unchecked box sends nothing, so the value is always `True`; declare `bool = False`.
+- Agent expects an empty form field to arrive as `""` - it counts as missing: a required field fails with `422`, a default applies.
+- Agent makes a query parameter model optional and expects partial input to pass - one field sent makes all its required fields required.
 
 ## Official sources
 

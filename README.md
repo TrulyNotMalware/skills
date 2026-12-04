@@ -71,6 +71,21 @@ for reading and are not part of this repository:
 - https://github.com/uber-go/guide (Apache-2.0)
 - https://github.com/teivah/100-go-mistakes (CC BY-NC-ND 4.0; used as a topic checklist only, no text
   or examples taken)
+- https://github.com/pydantic/skills (MIT)
+- https://github.com/ollygarden/opentelemetry-agent-skills, `skills/otel-python` and `skills/otel-go`
+  (Apache-2.0)
+- https://github.com/dash0hq/agent-skills (Apache-2.0)
+- https://github.com/Jeffallan/claude-skills, `fastapi-expert` and `python-pro` (MIT)
+- https://github.com/simonw/research, `starlette-1-skill` (no license file; used as a topic checklist
+  only)
+- https://github.com/a-pavithraa/springboot-skills-marketplace (MIT)
+- https://github.com/Kotlin/kotlin-agent-skills (Apache-2.0)
+- https://github.com/santimattius/structured-coroutines (Apache-2.0)
+- https://github.com/github/awesome-copilot, the Kotlin and Spring Boot skills (MIT)
+- https://github.com/sivaprasadreddy/sivalabs-agent-skills (MIT)
+- https://github.com/JetBrains/skills (no root license file; used as a topic checklist only)
+- https://github.com/obra/superpowers, the code-review and verification skills (MIT)
+- https://github.com/sammcj/agentic-coding (Apache-2.0)
 
 ## AGENTS.md
 

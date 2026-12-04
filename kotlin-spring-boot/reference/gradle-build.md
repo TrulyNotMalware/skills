@@ -161,6 +161,14 @@ kotlin {
 - Verify the packaged result, not the declaration: `unzip -l app/build/libs/app.jar | grep tomcat`.
 - Prefer declaring the pieces you need over a starter plus exclusions. `configurations.all { exclude }`
   works but hides the intent; use it deliberately and comment why.
+- **In Boot 4 the library alone does not switch a feature on.** Auto-configuration moved out of
+  `spring-boot-autoconfigure` into per-technology modules that the starters bring. With
+  `org.flywaydb:flyway-core` (or `org.liquibase:liquibase-core`) and no `spring-boot-starter-flyway`
+  (`-liquibase`), the application compiles and starts and no migration runs: no history table, no
+  Flyway or Liquibase entry in the conditions report (Boot 4.2.0, H2; the starter migrated). A
+  library-only declaration carried over from a Boot 3 build is the usual cause. Declare the starter,
+  or the Boot module when you declare pieces (`spring-boot-flyway` alone migrated and brought
+  `flyway-core`; `spring-boot-liquibase` alone not run).
 
 ## Build behavior and verification
 
@@ -229,6 +237,7 @@ kotlin {
 - Agent declares a lower version than the BOM under `platform()` expecting a downgrade - the higher BOM version wins; use `strictly` or the BOM property with the dependency-management plugin.
 - Agent puts compiler options in a root `kotlin { }` block of a multi-module build - only the root project gets them.
 - Agent adds kapt for the configuration processor without being asked - it slows every build.
+- Agent declares `flyway-core` or `liquibase-core` alone in a Boot 4 build - it starts without migrating; add `spring-boot-starter-flyway` or `spring-boot-starter-liquibase`.
 
 ## Official sources
 

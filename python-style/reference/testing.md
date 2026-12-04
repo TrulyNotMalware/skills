@@ -5,7 +5,7 @@ lifespan, async and database fixtures, see the testing reference of the python-f
 pitfalls here are reported by **nothing**: the test passes.
 
 Contents: [Writing tests](#writing-tests) · [Captured output](#captured-output) ·
-[Mocks and patches](#mocks-and-patches) · [Floats](#floats) ·
+[Mocks and patches](#mocks-and-patches) · [Floats](#floats) · [Parallel runs](#parallel-runs) ·
 [Which copy of the package is tested](#which-copy-of-the-package-is-tested) · [Gotchas](#gotchas)
 
 ## Writing tests
@@ -116,6 +116,15 @@ def test_pay_prints_nothing(
   rejects `0.0`), and test an expected `0.0` separately: there only `abs` applies, and `abs=0`
   means exact. **Nothing** reports it.
 
+## Parallel runs
+
+- With pytest 9.2.0 and pytest-xdist 3.8.0, `--dist loadgroup` ignores
+  `@pytest.mark.xdist_group`: eight tests of one group ran two each on four workers, their ids lost
+  the `@group` suffix, and nothing warned, also under `-W error`; pytest 9.1.1 kept the group on one
+  worker. Where a group protects shared state, pin `pytest<9.2`, or put those tests in one file
+  and run `--dist loadfile` (on 9.2 that file's tests stayed on one worker, as with
+  `--dist loadscope`). `-v` shows each test's worker (`[gw0]`); check it after changing versions.
+
 ## Which copy of the package is tested
 
 This matters when the tests must run against the installed package rather than the source tree:
@@ -135,6 +144,13 @@ package installed from a wheel and the source edited afterwards (pytest 9.2):
 - `python -m` puts the current directory first on `sys.path` whatever the import mode, so
   `--import-mode=importlib`, which popular guides suggest for this, does not keep the source tree
   out on its own. Run the `pytest` command, or use a `src/` layout without `pythonpath`.
+- "Installed" means a regular install. After `pip install -e .` (setuptools' default
+  editable mode) the installed copy **is** the checkout, so `--import-mode=importlib` imports the
+  source tree, and a file the wheel does not ship (undeclared package data) still passes; with
+  `--config-settings editable_mode=strict` only the shipped files are linked and the test fails
+  like the wheel. To test what the wheel contains, install it
+  without `-e` into a fresh venv and run the tests from outside the source tree; `pkg.__file__`
+  then points into `site-packages` (pip 26.3, setuptools, pytest 9.2).
 
 - Importing from `conftest.py` (`from tests.conftest import PASSWORD`) in a `tests/` directory
   without `__init__.py` imports the file twice under the default `--import-mode=prepend` (and
@@ -161,6 +177,8 @@ package installed from a wheel and the source edited afterwards (pytest 9.2):
 - Agent runs `python -m pytest`, or adds `tests/__init__.py`, to test the installed package - with the package at the repository root the source tree is imported instead.
 - Agent imports from `tests/conftest.py` (`from tests.conftest import X`) in a `tests/` directory without `__init__.py` - under the default import mode pytest imports the file twice (`conftest` and `tests.conftest`) and the tests pass; `mypy tests` stops at `Source file found twice` for any `tests.x` import; add `tests/__init__.py`.
 - Agent guards an assertion with `if path.exists():` - the test passes when nothing was written.
+- Agent keeps tests that share state on one worker with `xdist_group` and `--dist loadgroup` on pytest 9.2 - the groups are ignored without a warning and the tests run on every worker at once.
+- Agent checks a package's wheel contents with tests against an editable install - the checkout is imported, so a file the wheel does not ship is never missed.
 
 ## Official sources
 

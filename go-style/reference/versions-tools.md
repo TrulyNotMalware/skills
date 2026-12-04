@@ -6,7 +6,7 @@ row says "(docs)". Read this before trusting a "since Go 1.x" rule, a tool's sil
 `go fix` rewrite.
 
 Contents: [The three gates](#the-three-gates) · [Matrices](#matrices) ·
-[Version boundaries](#version-boundaries) · [stdversion](#stdversion) · [go fix](#go-fix) ·
+[Version boundaries](#version-boundaries) · [Patch releases](#patch-releases) · [stdversion](#stdversion) · [go fix](#go-fix) ·
 [What each tool runs](#what-each-tool-runs) · [golangci-lint baseline](#golangci-lint-baseline) ·
 [Reported-by vocabulary](#reported-by-vocabulary) · [Gotchas](#gotchas)
 
@@ -96,11 +96,27 @@ fired but was not received:
 | 1.27.1, 1.27.4 | any | 0 | no | true | 0 |
 
 On 1.23–1.26 a go.mod `godebug asynctimerchan=1` brings the old semantics back (run on 1.26.8 and
-1.26.11). Go 1.27 removed the setting: go.mod with `asynctimerchan=1` fails to load, and
-`GODEBUG=asynctimerchan=1` in the environment kills the binary at start-up ("removed GODEBUG"), and
-the 1.27 `go` command itself, so a CI job exporting it fails before building. Code that branches on
+1.26.11). Go 1.27 removed the setting, with six others (next paragraph). Code that branches on
 `Stop()`'s result changes path, not only the drain. `staticcheck SA1015` (`time.Tick` leak) fires only for go
 lines 1.21 and 1.22 and never in package main; nothing reports `time.After` in a loop.
+
+**GODEBUG settings removed in Go 1.27 `(toolchain ≥1.27)`**: `asynctimerchan`, `gotypesalias`,
+`tls10server`, `tls3des`, `tlsrsakex`, `tlsunsafeekm`, `x509keypairleaf`. Each one at its old
+value (`asynctimerchan=1` or `2`, `gotypesalias=0`, `tls10server=1`, `tls3des=1`, `tlsrsakex=1`,
+`tlsunsafeekm=1`, `x509keypairleaf=0`), on go1.27.4:
+
+| Where the old value is set | Result |
+|---|---|
+| go.mod `godebug` line | `go: error loading go.mod: go.mod:5: removed GODEBUG "tlsrsakex" set to old value "1"`: nothing builds |
+| `//go:debug` line in package main (run with `tlsrsakex=1`) | `invalid //go:debug: removed GODEBUG ...`: that package does not build |
+| `GODEBUG` in the environment of the binary | `fatal error: removed GODEBUG "tlsrsakex" set to old value "1" in environment`, exit 2, before `main` |
+| `GODEBUG` in the environment of an installed 1.27 `go` command | the same fatal error, even with `GOTOOLCHAIN=go1.26.11`: the command dies before switching |
+
+The new value (`tlsrsakex=0`, `asynctimerchan=0`) is accepted everywhere. A binary built by go1.26.11
+ran with `GODEBUG=tlsrsakex=1`, so a deployment that sets one of these for an old client exits at
+start-up once the image is rebuilt with 1.27, while CI, which never sets it, stays green. Search
+go.mod, `//go:debug` lines and the deployment's environment for the seven names before moving to 1.27.
+Reported by: `compiler` for go.mod and `//go:debug`; none for the environment.
 
 **`slices.Delete`, `Compact`, `Replace` `(toolchain ≥1.22)`.** They now zero the tail between the
 new and the old length. A go 1.21 module built with go1.22.12, 1.26.11 or 1.27.4: the old header
@@ -144,8 +160,8 @@ read through a nil pointer) panic on every toolchain. Reported by: none — test
 | 1.25 | Container-aware `GOMAXPROCS` | main | docs |
 | 1.26 | `new(expr)` | go line | run |
 | 1.26 | `errors.AsType`; `go fix` rebuilt on modernizers | toolchain (+ stdversion) | run |
-| 1.27 | `asynctimerchan` removed; timers always use the 1.23 semantics | toolchain | run |
-| 1.27 | `encoding/json` runs on the v2 implementation (opt out: `GOEXPERIMENT=nojsonv2`) | toolchain | run: v1 behaviour kept, only the U+FFFD escape form differs |
+| 1.27 | `asynctimerchan` and six other GODEBUG settings removed; timers always use the 1.23 semantics; an old value in go.mod fails the build, in the environment kills the binary | toolchain | run (all seven) |
+| 1.27 | `encoding/json` runs on the v2 implementation (opt out: `GOEXPERIMENT=nojsonv2`) | toolchain | run: v1 behaviour kept from 1.27.2, only the U+FFFD escape form differs; 1.27.0–1.27.1 call `MarshalText` on string-kind map keys ([patch releases](#patch-releases)) |
 | 1.27 | `go test` runs `stdversion` | toolchain | run |
 | 1.27 | vet printf: `%w` given a `*E` where `E` implements `error` ("defeats errors.Is") | go line | run (go 1.26: silent; go 1.27: `vet+test`) |
 | 1.27 | `goroutineleak` pprof profile (1.26: `GOEXPERIMENT=goroutineleakprofile`) | toolchain | run |
@@ -154,6 +170,24 @@ read through a nil pointer) panic on every toolchain. Reported by: none — test
 
 Two consequences of the "go line" rows: raising the `go` line can make `go test` fail on code that
 passed (printf), and lowering it silently changes behaviour (loops, routing).
+
+## Patch releases
+
+The first patches of a line carry bugs that build, vet and test cleanly. Require at least go1.27.2
+on the 1.27 line and go1.26.9 on the 1.26 line (the CI image, or a go.mod `toolchain go1.27.2` line
+where `GOTOOLCHAIN` allows switching). Every row was run on both sides of the fix; the gate is the
+toolchain, whatever the `go` line:
+
+| Bug (1.27 backport issue) | Silent on (run) | Fixed on (run) |
+|---|---|---|
+| `go vet ./...` reports nothing, exit 0, for a package an earlier `go vet` analysed only as a dependency: `go vet ./b` (b imports a), then `go vet ./...` missed a's self-assignment, and kept missing it until `go clean -cache` (an edit to a reported it; reverting the edit was silent again). An earlier `go test` or `go build` did not cause it, and a fresh cache reported it (golang/go#81861) | go1.26.0, go1.26.8, go1.27.0, go1.27.1 | go1.26.9, go1.27.2; go1.25.14 not affected |
+| `json.Marshal` calls `MarshalText` on map keys of a string kind: `map[Key]int{"a": 1}`, `Key.MarshalText` returning `"T:A"`, gave `{"T:A":1}` instead of `{"a":1}`; `GOEXPERIMENT=nojsonv2` gave `{"a":1}` (golang/go#81362) | go1.27.0, go1.27.1 | go1.27.2; 1.26.8 and 1.26.11 never |
+| `go fix` (errorsastype) rewrites `errors.As(err, &target)` whose target interface does not embed `error` into `errors.AsType[I]`, which fails to compile: `I does not satisfy error (missing method Error)` (golang/go#81389) | go1.27.0, go1.27.1 | go1.27.2 (that call is left alone; a `*fs.PathError` target is still rewritten). 1.26 toolchains have no errorsastype fixer |
+| HTTP/2 over TLS: a request sent with `:scheme http` reached the handler with `r.TLS == nil`, so code that asks "was this HTTPS?" through `r.TLS` gets no; a request with `:scheme https` kept `r.TLS` (golang/go#81816) | go1.27.0, go1.27.1 | go1.27.2; go1.26.8 and 1.26.11 set `r.TLS` |
+| HTTP/1 client: a `resp.Body.Read` running while another goroutine calls `Close` can block for good (the 1.27 background drain). One flushed byte, read to EOF during `Close`: hung after 20–565 requests in 11 of 12 runs (the count varies with server timing; one run of 3000 completed) (golang/go#81411) | go1.27.0, go1.27.1 | go1.27.2, go1.27.4, go1.26.11: no hang in 3000 requests |
+
+Reported by (all five): none — test or review; the first row is a reporting failure itself, so a
+clean `go vet` on an affected toolchain proves nothing.
 
 ## stdversion
 
@@ -197,7 +231,7 @@ lines 1.21 to 1.27, first line at which each rewrite appeared:
 
 | Tool | Default behaviour (run) | Blind spots that matter |
 |---|---|---|
-| `go vet ./...` | 35 analyzers (`go tool vet help`) | No `shadow`, `nilness`, `unusedwrite`, `scannererr` |
+| `go vet ./...` | 35 analyzers (`go tool vet help`) | No `shadow`, `nilness`, `unusedwrite`, `scannererr`. On go1.27.0–1.27.1 and 1.26 before 1.26.9 it can report nothing from the cache ([patch releases](#patch-releases)) |
 | `go test` | Only 12 vet analyzers on toolchain 1.27 (11 before, without stdversion): atomic, bools, buildtag, directive, errorsas, ifaceassert, nilfunc, printf, slog, stdversion, stringintconv, tests. Runs them on packages without test files too; `-vet=off` skips them, `-vet=all` runs all 35 | copylocks, lostcancel, loopclosure, waitgroup, testinggoroutine, unusedresult, structtag, unmarshal, timeformat, defers, composites pass `go test`. `go help test` lists 11 (no `slog`) |
 | `staticcheck ./...` | SA, S, ST, U checks except the non-default SA9003, ST1000, ST1003, ST1016, ST1020–ST1023 | Never runs QF checks, not even with `-checks all`. SA5011 is gone. SA4023 was silent in `_test.go` files |
 | golangci-lint `default: standard` | errcheck, govet, ineffassign, staticcheck, unused. Its staticcheck adds QF checks, SA9003 and ST1023 | Output is filtered silently: `uniq-by-line: true` keeps one issue per line across linters; 50 issues per linter, 3 identical ones (a notice only with `-v`). A second run that cannot take the lock within 5 s exits with "parallel golangci-lint is running" and no findings unless `--allow-parallel-runners` |
@@ -257,7 +291,7 @@ The references end each pitfall with **Reported by:**, using only these labels:
 |---|---|
 | `compiler` | The build fails |
 | `gofmt` | `gofmt -l` lists the file; golangci-lint's gofmt/goimports formatters report it |
-| `vet` | `go vet ./...` reports it; `go test` does not |
+| `vet` | `go vet ./...` reports it (on toolchains from 1.26.9 and 1.27.2, or with a fresh `GOCACHE`); `go test` does not |
 | `vet+test` | In the 12-analyzer subset: `go test` fails with `[build failed]` |
 | `staticcheck <check>` | staticcheck CLI default (SA, S, ST); `(non-default)` needs `-checks` |
 | `golangci:<linter> (standard)` / `(opt-in)` | In `default: standard`, or must be enabled (for govet analyzers: `settings.govet.enable`) |
@@ -273,7 +307,8 @@ The references end each pitfall with **Reported by:**, using only these labels:
 - Agent registers `"GET /items/{id}"` in a binary whose main module's `go` line is below 1.22 - every request gets 404; only the opt-in govet `httpmux` reports it.
 - Agent seeds `math/rand` for a reproducible test - with a main `go` line ≥1.24 the seed is ignored.
 - Agent drains a timer with `if !t.Stop() { <-t.C }` on Go ≥1.23 semantics - `Stop` returns true after the timer fired, so the branch changes; the drain is unnecessary.
-- Agent sets `GODEBUG=asynctimerchan=1` with Go 1.27 - the binary and the `go` command exit at start-up.
+- Agent keeps a removed GODEBUG setting at its old value (`asynctimerchan=1`, `tlsrsakex=1`, `x509keypairleaf=0`, …) when moving to Go 1.27 - in go.mod nothing builds; in the deployment's environment the binary (and the `go` command) exit at start-up while CI stays green.
+- Agent runs go1.27.0–1.27.1 - `go vet` can stay silent from the cache, string-kind JSON map keys go through `MarshalText`, `go fix` writes code that does not compile, and HTTP bodies can hang; a 1.26 toolchain before 1.26.9 has the vet bug.
 - Agent uses an API newer than the `go` line - it builds; `go test` fails on 1.27 (stdversion) and an older toolchain cannot build it.
 - Agent runs `go test` and calls the code vet-clean - copylocks, lostcancel and loopclosure are not in its subset (unless `-vet=all`).
 - Agent reads golangci-lint's default output as complete - one issue per line, 50 per linter, 3 identical.

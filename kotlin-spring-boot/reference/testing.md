@@ -77,7 +77,7 @@ Boot 4 split test support into modules. The slice annotations moved with them:
 | `@AutoConfigureRestTestClient` | `org.springframework.boot.resttestclient.autoconfigure` | `spring-boot-resttestclient` |
 | `@ServiceConnection` | `org.springframework.boot.testcontainers.service.connection` | `spring-boot-testcontainers` |
 | `@MockitoBean` / `@MockitoSpyBean` | `org.springframework.test.context.bean.override.mockito` | `spring-test` |
-| `@MockkBean` / `@SpykBean` | `com.ninjasquad.springmockk` | `springmockk` |
+| `@MockkBean` / `@MockkSpyBean` (5.0.1; `@SpykBean` does not resolve) | `com.ninjasquad.springmockk` | `springmockk` |
 
 `@MockBean`/`@SpyBean` from `org.springframework.boot.test.mock.mockito` are **removed** in Boot 4.
 Old Boot 3 import paths for the slices do not compile. Copy imports from an existing spec in the project
@@ -288,6 +288,19 @@ saved.captured.status shouldBe OrderStatus.SUBMITTED        // assert the observ
   published; `any<Any>()` failed as it should.)
 - Assert outcomes (returned values, captured arguments, state) rather than only interactions. A
   test that only checks `verify { }` proves the code calls something, not that the result is right.
+- **`verify { }` means "at least once".** MockK's default is `atLeast = 1`, so
+  `verify { mailer.send(email) }` passes when the code sends the mail twice. Mockito's
+  `verify(mock).send(email)` means exactly once, so a line-by-line port from Mockito drops that check
+  (MockK 1.14.13: `verify { }` passed after two calls, `verify(exactly = 1)` failed with "2 matching
+  calls found, but needs exactly 1 calls"). Write `verify(exactly = 1) { ... }` when the requirement is
+  "once".
+- **`spyk(obj)` copies `obj`.** The spy is a new object with `obj`'s field values. Calls made through
+  the original reference (the one already handed to the class under test) are neither stubbed nor
+  recorded, and later writes to the original do not reach the spy (MockK 1.14.13: with
+  `every { spy.inc() } returns 100`, a holder of the original still got the real result, and
+  `verify { spy.inc() }` failed). Hand the spy itself to the code under test; in a Spring context use
+  SpringMockK's `@MockkSpyBean`, which puts the spy in place of the bean: the stub reached a bean
+  holding it and `verify { }` saw that bean's call (SpringMockK 5.0.1, MockK 1.14.13).
 - **A strict mock cannot report a call that never happens.** It fails an unstubbed call when the call
   is made. When the code under test drops a state-changing outbound call (a remote delete, a publish,
   a refund), the mock stays silent with or without a stub for it. Here the call is the outcome, so pin
@@ -554,6 +567,17 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   also removes Boot's `taskScheduler` bean, so the [wiring smoke test](#wiring-smoke-test) and job
   tests need it on (a `getBean<TaskScheduler>()` assertion fails otherwise), and an app with its own
   `Executor` bean may resolve unqualified `@Async` differently than in production.
+- **A cached context is paused while another context runs.** Framework 7 stops the `SmartLifecycle`
+  beans of a cached context when the next test class needs a different context, and starts them again
+  when the context is reused (`spring.test.context.cache.pause`, default `on_context_switch`; also
+  `always` and `never`). Boot 4.2.0 (Framework 7.1.0), measured: a 50 ms `@Scheduled` job of context
+  A ticked 0 times during a 1 s test that used context B and resumed when A was reused; a
+  `SmartLifecycle` bean of A saw `stop()` and then `start()` again. With `never`, A ticked 20 times
+  during B. The setting is read from a JVM system property or a `spring.properties` file on the test
+  classpath; in `application.properties` it changed nothing. So a spec that expects background work
+  of an earlier context (a job, a listener container, which is also a `SmartLifecycle`; not run) to
+  progress while other specs run sees it stopped, and a lifecycle bean whose `start()` cannot run
+  after `stop()` fails only on the spec that reuses its context.
 
 ## Messaging
 
@@ -568,6 +592,18 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   existing convention.
 - Consume with a real consumer and assert payload and headers. Do not assert only that
   `KafkaTemplate.send` was called.
+- **A listener's group starts at the end of the topic.** Boot leaves
+  `spring.kafka.consumer.auto-offset-reset` unset, so a group without committed offsets uses Kafka's
+  `latest` and skips records sent before its partitions were assigned. A spec that sent right after
+  the context started lost the record in 3 of 3 runs, and a listener started after three sends got
+  only a later record (Boot 4.2.0, Spring Kafka 4.2.0, `@EmbeddedKafka`). Set
+  `spring.kafka.consumer.auto-offset-reset=earliest` for the test (every record arrived), or wait with
+  `ContainerTestUtils.waitForAssignment` before sending. A consumer built from
+  `KafkaTestUtils.consumerProps` already uses `earliest`, so it sees records the application's
+  listener would skip.
+- `KafkaTestUtils.getRecords(consumer)` returns the first non-empty poll, not everything sent: with
+  `max.poll.records=10` it returned 10 of 25 records. Pass the expected count:
+  `KafkaTestUtils.getRecords(consumer, Duration.ofSeconds(10), 25)`.
 
 ## Tests that lock in bugs
 
@@ -707,6 +743,19 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
 - Agent reads a private field by reflection to check that a value reached a domain object - the test
   pins the field's name and passes when the value is stored but used wrong; capture the object with a
   `slot` and call its own method instead.
+- Agent ports Mockito's `verify(mock).call()` to MockK's `verify { mock.call() }` - MockK's default is
+  at least once, so a duplicate call passes; write `verify(exactly = 1)`.
+- Agent stubs `spyk(original)` while the class under test holds `original` - the spy is a copy; calls
+  through the original are neither stubbed nor recorded.
+- Agent sends a Kafka record right after the context starts and waits for the listener - with Boot's
+  unset `auto-offset-reset` (Kafka's `latest`) the record is skipped when it beats the partition
+  assignment; set `earliest` in the test or wait for assignment.
+- Agent asserts a batch with one `KafkaTestUtils.getRecords(consumer)` call - it returns one poll;
+  pass the expected count.
+- Agent expects a cached context's `@Scheduled` job or listener to keep running while other specs
+  use another context - Framework 7 pauses it (`spring.test.context.cache.pause`) and restarts it on
+  reuse; set the property in `spring.properties` or as a system property (`application.properties`
+  did not apply it).
 
 ## Official sources
 
