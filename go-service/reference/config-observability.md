@@ -1,7 +1,7 @@
 # Configuration and observability
 
 Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, caarlos0/env v11.4.2,
-viper v1.21.0, prometheus/client_golang v1.25.0 and OpenTelemetry Go v1.48.0 (otelhttp v0.72.0),
+viper v1.21.0, prometheus/client_golang v1.25.0 and OpenTelemetry Go v1.48.0 (otelhttp v0.73.0),
 unless a rule carries a version tag. The env table, the slog bug, the default-handler deadlock and
 `NewMultiHandler` were re-run on go1.27.4 and go1.26.11, OpenTelemetry and the traceback-label
 rule on go1.27.4 (the shutdown table and the endpoint rules also on otel v1.47.0); viper, slog
@@ -306,7 +306,7 @@ func (m *Metrics) Wrap(mux http.Handler) http.Handler {
 | a layer between them passes `r.WithContext(…)` | `""`: every route became `unmatched` in the test |
 | `http.StripPrefix` or `http.TimeoutHandler` between them | `""` (they pass a copy) |
 
-**otelhttp reads the route the same way** `(otelhttp v0.72, otel v1.48)`: it names the server span
+**otelhttp reads the route the same way** `(otelhttp v0.72 and v0.73, otel v1.48)`: it names the server span
 and labels its metrics from the `*Request` it passed on, after `next` returns (source). `GET /users/7`
 on a real listener, metrics from an SDK `ManualReader`:
 
@@ -376,9 +376,10 @@ func run(ctx context.Context, exp sdktrace.SpanExporter) error {
 | exporter takes 2 s, a `ForceFlush` in flight, `Shutdown` with a 200 ms deadline | Shutdown returns `context deadline exceeded` after 200 ms; the flush still exports at 2 s; a tracer taken before the Shutdown still starts spans with `IsRecording()` true, which are never exported, and one taken from the provider afterwards starts spans that do not record; a second `Shutdown` returns nil |
 | same, 2 more spans ended after the flush began, `Shutdown` with a 5 s deadline | Shutdown waits for the flush (3 at 2 s), exports the 2 (at 4 s), returns nil |
 
-- **A full batch queue drops spans and reports nothing** `(otel v1.48)`: the default processor
+- **A full batch queue drops spans and reports nothing by default** `(otel v1.48)`: the default processor
   (queue 2048, batches of 512) with an exporter needing 50 ms per batch and 20,000 spans ended in a
-  loop exported 2,560 in each of 6 runs; `Shutdown` returned nil and the error handler was never called.
+  loop exported 2,560 in each of 6 runs; `Shutdown` returned nil and the error handler was never called
+  (only a logger set with `otel.SetLogger` at verbosity 8 printed `total_dropped`).
   `sdktrace.WithBlocking()` exported all 20,000, but `span.End` then waited for queue space in the
   caller's goroutine (slowest 51 ms; the loop took 1.8 s instead of 12–23 ms). Size the queue
   (`WithMaxQueueSize`) for bursts, and block only where that wait is acceptable. Reported by: none —
@@ -414,7 +415,7 @@ func run(ctx context.Context, exp sdktrace.SpanExporter) error {
 - Agent puts user IDs or e-mail addresses in pprof labels and raises the main `go` line to 1.27 - they appear in crash dumps and SIGQUIT tracebacks.
 - Agent labels metrics with `r.URL.Path` - one series per URL until the process restarts.
 - Agent reads `r.Pattern` before `next`, or above a layer that calls `r.WithContext` - the label is always empty.
-- Agent puts a request-ID or auth middleware between `otelhttp.NewHandler` and the mux - every span is named `GET` and the metrics lose `http.route`.
+- Agent puts a middleware that passes on a copy of the request (`r.WithContext` for a request ID or auth claims, `http.StripPrefix`) between `otelhttp.NewHandler` and the mux - every span is named `GET` and the metrics lose `http.route`.
 - Agent registers metrics on the default registry in a constructor - the second server in a test panics.
 - Agent returns from `main` without `TracerProvider.Shutdown` - buffered spans are never exported.
 - Agent reads a nil `Shutdown` error as "every span was exported" - spans dropped from a full queue and exports that got 404 still return nil.

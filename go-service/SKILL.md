@@ -46,7 +46,7 @@ systemd) is marked "(docs)" in the references.
 | Auth | golang-jwt/jwt/v5 v5.4.0, x/crypto v0.59.0 | bcrypt |
 | Messaging, cache | franz-go v1.22.4, go-redis/v9 v9.24.1 | Measured against Kafka 4.3 (3 brokers) and Redis Cluster 8; with `ContextTimeoutEnabled: true`, go-redis ≥9.24 reports a ctx deadline that expires during socket I/O as `context.DeadlineExceeded`; franz-go v1.22.4 calls `OnPartitionsLost` for a kicked member |
 | Daemon | fsnotify v1.10.1, x/sync v0.25.0 | fsnotify measured on kqueue; inotify from docs |
-| Config, telemetry | caarlos0/env/v11 v11.4.2, viper v1.21.0, client_golang v1.25.0, otel v1.48.0, otelhttp v0.72.0 | From otel v1.48.0 the scheme of `OTEL_EXPORTER_OTLP_ENDPOINT` overrides `OTEL_EXPORTER_OTLP_INSECURE`; from v1.45.0 `WithEndpointURL` without a path posts to `/` |
+| Config, telemetry | caarlos0/env/v11 v11.4.2, viper v1.21.0, client_golang v1.25.0, otel v1.48.0, otelhttp v0.73.0 | From otel v1.48.0 the scheme of `OTEL_EXPORTER_OTLP_ENDPOINT` overrides `OTEL_EXPORTER_OTLP_INSECURE`; from v1.45.0 `WithEndpointURL` without a path posts to `/` |
 | Migrations, tests | goose/v3 v3.30.2, testcontainers-go v0.45.0, goleak v1.3.0 | goose v3.30.2 requires modernc.org/sqlite v1.62.0 or later |
 | Routers (short notes) | chi/v5 v5.5.0, gin v1.12.0, echo/v4 v4.16.6 | chi `ClientIPFromXFF` up to v5.3.2 and echo `c.RealIP()` without an `IPExtractor` up to v4.16.2 return a forged client IP; Fiber is out of scope (not net/http) |
 

@@ -176,7 +176,8 @@ passed (printf), and lowering it silently changes behaviour (loops, routing).
 The first patches of a line carry bugs that build, vet and test cleanly. Require at least go1.27.2
 on the 1.27 line and go1.26.9 on the 1.26 line (the CI image, or a go.mod `toolchain go1.27.2` line
 where `GOTOOLCHAIN` allows switching). Every row was run on both sides of the fix; the gate is the
-toolchain, whatever the `go` line:
+toolchain, whatever the `go` line, except for `go fix`, which rewrites only modules at `go 1.26` or
+later:
 
 | Bug (1.27 backport issue) | Silent on (run) | Fixed on (run) |
 |---|---|---|
@@ -184,9 +185,10 @@ toolchain, whatever the `go` line:
 | `json.Marshal` calls `MarshalText` on map keys of a string kind: `map[Key]int{"a": 1}`, `Key.MarshalText` returning `"T:A"`, gave `{"T:A":1}` instead of `{"a":1}`; `GOEXPERIMENT=nojsonv2` gave `{"a":1}` (golang/go#81362) | go1.27.0, go1.27.1 | go1.27.2; 1.26.8 and 1.26.11 never |
 | `go fix` (errorsastype) rewrites `errors.As(err, &target)` whose target interface does not embed `error` into `errors.AsType[I]`, which fails to compile: `I does not satisfy error (missing method Error)` (golang/go#81389) | go1.27.0, go1.27.1 | go1.27.2 (that call is left alone; a `*fs.PathError` target is still rewritten). 1.26 toolchains have no errorsastype fixer |
 | HTTP/2 over TLS: a request sent with `:scheme http` reached the handler with `r.TLS == nil`, so code that asks "was this HTTPS?" through `r.TLS` gets no; a request with `:scheme https` kept `r.TLS` (golang/go#81816) | go1.27.0, go1.27.1 | go1.27.2; go1.26.8 and 1.26.11 set `r.TLS` |
-| HTTP/1 client: a `resp.Body.Read` running while another goroutine calls `Close` can block for good (the 1.27 background drain). One flushed byte, read to EOF during `Close`: hung after 20–565 requests in 11 of 12 runs (the count varies with server timing; one run of 3000 completed) (golang/go#81411) | go1.27.0, go1.27.1 | go1.27.2, go1.27.4, go1.26.11: no hang in 3000 requests |
+| HTTP/1 client: a `resp.Body.Read` running while another goroutine calls `Close` can block until the idle connection is closed: 5 s with `IdleConnTimeout: 5s`, 90 s with `http.DefaultTransport`, without limit if `IdleConnTimeout` is 0 and the server keeps the connection (source) (the 1.27 background drain). One flushed byte, read to EOF during `Close`: hung after 20–565 requests in 11 of 12 runs on one machine and after 456–2903 in 7 of 45 on another, up to 3000 requests a run (golang/go#81411) | go1.27.0, go1.27.1 | go1.27.2, go1.27.4, go1.26.11: no hang in 3000 requests |
 
-Reported by (all five): none — test or review; the first row is a reporting failure itself, so a
+Reported by: the compiler for code that `go fix` already rewrote; none for the other four — test or
+review. The first row is a reporting failure itself, so a
 clean `go vet` on an affected toolchain proves nothing.
 
 ## stdversion
