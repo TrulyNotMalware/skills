@@ -31,8 +31,9 @@ Contents: [Dependencies](#dependencies) · [Linting with ruff](#linting-with-ruf
   production carries the test tools (uv 0.13).
 - `uv format` does not run the project's Ruff: with `ruff==0.16.10` locked and installed, uv
   0.13.12 resolved its own default range (`>=0.15, <0.16`), downloaded Ruff 0.15.22 and formatted
-  with that; with an empty cache and `--offline` it fails (exit 2). Run `uv run ruff format` when
-  the project pins Ruff, or pass `uv format --version <pinned>`. `uv check` (experimental) runs
+  with that; with `--offline` it fails (exit 2) even after an online run, unless `--version` names
+  a Ruff that uv has already downloaded. Run `uv run ruff format` when the project pins Ruff, or
+  pass `uv format --version <pinned>` (uv still downloads its own copy of that version). `uv check` (experimental) runs
   the project's ty only when ty is a project dependency or in the `dev` group; with ty in another
   group (`lint`, synced with `--group lint`) uv ignored it and downloaded the newest `ty<2`
   (ty 1.0.0 pinned, 1.1.0 run; uv 0.13.12).
@@ -170,7 +171,9 @@ warn_required_dynamic_aliases = true
   /api` sets `scope["root_path"]`, so `url_for` and the OpenAPI `servers` carry `/api`.
   `FastAPI(root_path=...)` is deprecated (FastAPI 0.146 and 0.165) and emits a
   `FastAPIDeprecationWarning`, a `UserWarning`: `-W error::DeprecationWarning` lets it pass, while a
-  pytest run with `filterwarnings = error` fails where the app is built.
+  pytest run with `filterwarnings = error` fails where the app is built (opentelemetry-api 1.45.3).
+  From opentelemetry-api 1.46, importing FastAPI 0.165.1 itself raises a `DeprecationWarning` for
+  `opentelemetry._logs`, so both runs fail at the import unless that message is ignored.
 - `--timeout-graceful-shutdown` bounds in-flight requests and background tasks at shutdown, not
   the `lifespan` shutdown code, which uvicorn awaits without any limit afterwards; without the
   flag uvicorn waits for requests and tasks without limit too, and Kubernetes then sends SIGKILL after
@@ -212,7 +215,7 @@ warn_required_dynamic_aliases = true
   With `--workers 2` the worker imports the app after uvicorn installed its handlers, so the
   import-time handler behaved like the `lifespan` rows: `500` and no shutdown code with
   `sys.exit(0)`, and without it the workers kept serving until SIGKILL (`--reload` loads the app
-  in a child process the same way; from source, not run).
+  in a child process the same way and behaved the same).
   Flush in the `lifespan` shutdown code instead
   ([config-observability](config-observability.md#tracing)).
 - When the image is built with `uv sync --no-dev` and started with `uv run ...`, uv syncs again

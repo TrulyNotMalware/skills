@@ -329,7 +329,8 @@ coroutine (a warning in ty). These differ:
 - **ty 1.0 renamed many 0.0.x rules**: `unresolved-import` is `import-not-found`,
   `unresolved-attribute` is `missing-attribute`, `invalid-key` is `invalid-typed-dict-key`, and a
   missing return is `invalid-implicit-return`. An old name in a `ty: ignore[...]` comment or in the
-  configuration still applies, with a `renamed-rule` warning; `ty explain rule` lists the current
+  configuration still applies, with a `renamed-rule` warning (`renamed-rule-in-ignore-comment` for a
+  comment); `ty explain rule` lists the current
   names. A warning makes `ty check` exit 1 (ty 1.0 and 1.1, as in 0.0.92), so `--error-on-warning`,
   offered as the counterpart of `mypy --strict` (as popular guides suggest), adds no check.
 

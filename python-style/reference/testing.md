@@ -121,9 +121,10 @@ def test_pay_prints_nothing(
 - With pytest 9.2.0 and pytest-xdist 3.8.0, `--dist loadgroup` ignores
   `@pytest.mark.xdist_group`: eight tests of one group ran two each on four workers, their ids lost
   the `@group` suffix, and nothing warned, also under `-W error`; pytest 9.1.1 kept the group on one
-  worker. Where a group protects shared state, pin `pytest<9.2`, or put those tests in one file
-  and run `--dist loadfile` (on 9.2 that file's tests stayed on one worker, as with
-  `--dist loadscope`). `-v` shows each test's worker (`[gw0]`); check it after changing versions.
+  worker. pytest-xdist 3.9.0 keeps it there on pytest 9.2.0 too. Where a group protects shared
+  state, use pytest-xdist 3.9 or pin `pytest<9.2`, or put those tests in one file and run
+  `--dist loadfile` (on 9.2 that file's tests stayed on one worker, as with `--dist loadscope`).
+  `-v` shows each test's worker (`[gw0]`); check it after changing versions.
 
 ## Which copy of the package is tested
 
@@ -177,7 +178,7 @@ package installed from a wheel and the source edited afterwards (pytest 9.2):
 - Agent runs `python -m pytest`, or adds `tests/__init__.py`, to test the installed package - with the package at the repository root the source tree is imported instead.
 - Agent imports from `tests/conftest.py` (`from tests.conftest import X`) in a `tests/` directory without `__init__.py` - under the default import mode pytest imports the file twice (`conftest` and `tests.conftest`) and the tests pass; `mypy tests` stops at `Source file found twice` for any `tests.x` import; add `tests/__init__.py`.
 - Agent guards an assertion with `if path.exists():` - the test passes when nothing was written.
-- Agent keeps tests that share state on one worker with `xdist_group` and `--dist loadgroup` on pytest 9.2 - the groups are ignored without a warning and the tests run on every worker at once.
+- Agent keeps tests that share state on one worker with `xdist_group` and `--dist loadgroup` on pytest 9.2 with pytest-xdist 3.8 - the groups are ignored without a warning and the tests run on every worker at once.
 - Agent checks a package's wheel contents with tests against an editable install - the checkout is imported, so a file the wheel does not ship is never missed.
 
 ## Official sources

@@ -18,7 +18,7 @@ Contents: [What is and is not validated](#what-is-and-is-not-validated) ·
 | Situation | Default behavior |
 |---|---|
 | Field default (`n: int = "x"`) on a `BaseModel` | not validated; the instance holds `"x"` (`BaseSettings` validates defaults) |
-| Default of a FastAPI request parameter (`limit: Annotated[int, Query(ge=1)] = 0`) | not validated: an omitted `limit` is `0`, `?limit=0` is `422` (FastAPI 0.150 to 0.165; 0.146 and 0.147 validated it, `422`) |
+| Default of a FastAPI request parameter (`limit: Annotated[int, Query(ge=1)] = 0`) | not validated: an omitted `limit` is `0`, `?limit=0` is `422` (FastAPI 0.148 to 0.165; 0.146 and 0.147 validated it, `422`) |
 | Assignment after creation (`m.n = "x"`) | not validated |
 | Unknown input field (`nmae=` instead of `name=`) | silently dropped (`extra="ignore"`) |
 | `field_validator` on a field that uses its default (`BaseModel`) | does not run |
@@ -254,8 +254,8 @@ class Event(BaseModel):
 
 - In form data (`Form()` parameters or a model declared with `Form()`), an **empty** value
   (`name=`) counts as missing: a required `str` answers `422 missing` (urlencoded and multipart
-  alike), a field with a default gets the default and is left out of `model_fields_set`, and
-  `str | None` becomes `None`. Empty strings inside a `list[str]` field are kept (`tags=&tags=a`
+  alike), a field with a default gets the default and is left out of `model_fields_set` (a
+  `str | None` is `None` only when `None` is its default; without a default it is `422 missing`). Empty strings inside a `list[str]` field are kept (`tags=&tags=a`
   gives `["", "a"]`) (FastAPI 0.150 and 0.165; 0.147 kept `""` in a form model).
 - A browser sends nothing for an unchecked checkbox. A form `bool` without a default is then a
   `422`, and `bool = True` can never be switched off: unchecked and checked both arrive as `True`.
@@ -269,7 +269,7 @@ class Event(BaseModel):
   (`?status=a` is `422 missing` for `limit`). An optional `Header()` model with `extra="allow"` is
   never `None`: every request has headers (`host`, `user-agent`), and they all land in it; without
   `extra="allow"` it is `None` until one of its fields is sent (FastAPI 0.161 and 0.165. On
-  0.146 to 0.155 an optional query model fails at startup with `AssertionError`, and an optional
+  0.146 to 0.155 an optional query model fails with `AssertionError` where the route is declared, and an optional
   `Header()` model is accepted but stays `None` even when its header is sent).
 - Two parameter models of one handler that declare the same field name both read it, each with its
   own type: `?limit=5` gives `5` to an `int` field and `"5"` to a `str` field, and `?limit=x` fails
@@ -407,7 +407,7 @@ class Settings(BaseSettings):
 - Agent uses a SQLModel `table=True` model as a request body or builds one from unvalidated data - nothing is validated; wrong types and missing required fields pass silently.
 - Agent stores a subclass instance in a field or list typed as the base model - `model_dump()`, `model_dump_json()` and the response drop the subclass fields; use a discriminated union, `SerializeAsAny` or `polymorphic_serialization=True`.
 - Agent writes `Annotated[int, Field(alias="x")] | None` - the alias (or default, or `deprecated`) is ignored with only a warning at class definition; wrap the whole union.
-- Agent gives a request parameter a default that breaks its own constraint (`Query(ge=1)] = 0`) - the default is used unchecked (FastAPI 0.150 to 0.165).
+- Agent gives a request parameter a default that breaks its own constraint (`Query(ge=1)] = 0`) - the default is used unchecked (FastAPI 0.148 to 0.165).
 - Agent expects a JSON `null` to fall back to a body parameter's default - `422` unless the type allows `None` (FastAPI 0.155 to 0.165).
 - Agent declares a form checkbox as `bool = True` - an unchecked box sends nothing, so the value is always `True`; declare `bool = False`.
 - Agent expects an empty form field to arrive as `""` - it counts as missing: a required field fails with `422`, a default applies.

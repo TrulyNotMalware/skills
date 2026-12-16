@@ -335,7 +335,7 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 - Agent sets an environment variable with `monkeypatch` after settings were cached - the old settings are used.
 - Agent asserts on a literal primary key - sequences survive the rollback.
 - Agent adds `-n auto` to a suite with a session-scoped schema fixture - workers collide on `create_all`/`drop_all`.
-- Agent serializes database tests with `xdist_group` and `--dist loadgroup` on pytest 9.2 - the groups are ignored and the tests run on every worker at once.
+- Agent serializes database tests with `xdist_group` and `--dist loadgroup` on pytest 9.2 with pytest-xdist 3.8 - the groups are ignored and the tests run on every worker at once.
 - Agent tests an `exception_handler(Exception)` body through the default client - the exception is re-raised before the body can be asserted.
 - Agent tests an endless streaming endpoint through `client.get()` or `ASGITransport` - the client buffers the whole body and hangs; `TestClient.stream()` (Starlette 1.9) reads chunks and cancels the app on exit.
 - Agent overrides a dependency of a mounted sub-application on the main app - the real dependency runs.
