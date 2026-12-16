@@ -393,6 +393,23 @@ mockMvc.get("/api/orders/1") {
 - `spring-security-test` provides `jwt()`, `user()`, `csrf()` request post-processors and
   `@WithMockUser`. `jwt()` bypasses signature validation; it tests authorization, not token parsing.
   Test the decoder (issuer, audience, expiry) separately, for example against a locally generated key.
+- **`jwt()` does not run the application's `JwtAuthenticationConverter`.** Without `.authorities(...)`
+  it maps only `scope`/`scp` to `SCOPE_*`; with `.authorities(...)` the request carries exactly the
+  listed authorities. A test that grants `ROLE_ADMIN` directly therefore passes when the role mapping
+  is broken, and one that sets only the role claim gets 403 when the mapping is right (Security 7.2.0,
+  `@WebMvcTest`: a converter that lowercased the role sent a real signed token to 403 while the
+  `.authorities(SimpleGrantedAuthority("ROLE_ADMIN"))` test stayed 200). Route the test claims
+  through the application's converter bean:
+
+```kotlin
+mockMvc.get("/api/admin") {
+    with(jwt().jwt { it.claim("realm_access", mapOf("roles" to listOf("ADMIN"))) }
+        .authorities { jwtAuthenticationConverter.convert(it).authorities })
+}.andExpect { status { isOk() } }
+```
+
+  (`jwtAuthenticationConverter` is the injected bean; `convert` is non-null in Security 7.2, so `!!`
+  draws a warning.) This test got 403 with the broken converter and 200 with the correct one.
 - In `@WebMvcTest`, add `spring-boot-starter-security-test` and `@Import` the security configuration,
   or the slice tests Boot's defaults instead of your rules ([testing](testing.md#web-layer-webmvctest)).
 - Cover per protected endpoint: no token (401), wrong authority (403), right authority (2xx), and for
@@ -438,6 +455,7 @@ mockMvc.get("/api/orders/1") {
 - Agent adds the Boot 4.2 forwarded-strategy key while `server.forward-headers-strategy` stays in YAML or in an environment variable - startup fails on mutually exclusive properties; replace, do not add.
 - Agent asserts only that the server factory has no forwarded-header handling - `framework` passes that too; assert the bound strategy.
 - Agent tests only the happy path with `jwt()` - add 401/403 cases and test the decoder separately.
+- Agent grants the expected role with `jwt().authorities(...)` to test a custom claim-to-role mapping - the application's `JwtAuthenticationConverter` never runs, so a broken mapping passes; derive the authorities through the converter bean.
 
 ## Official sources
 

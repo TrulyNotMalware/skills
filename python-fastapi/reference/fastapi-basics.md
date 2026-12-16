@@ -113,6 +113,10 @@ async def me(user: CurrentUser) -> dict[str, str]:
   sharing one `Annotated` alias ran one after the other. A `yield` dependency holds its slot until
   its exit code has run, so a request that declares the same limited `yield` dependency twice with
   `use_cache=False` and a limit of 1 waits for itself: no response after 4 s (FastAPI 0.165).
+  The slot is taken only after the limited dependency's own sub-dependencies have run: with
+  `max_concurrency=1` on a dependency that takes a `yield` session dependency, five concurrent
+  requests opened five sessions at once and queued for the slot holding them (FastAPI 0.165.1,
+  asyncio and uvloop). Put the limit on the dependency that acquires the resource.
 
 ### Dependencies with `yield`
 
@@ -245,7 +249,9 @@ Session and transaction rules are in [sqlalchemy-async](sqlalchemy-async.md#tran
 ## Responses
 
 - The return annotation and `response_model=` both **filter** the returned data: fields that are
-  not on the model are removed, including extra fields of a returned subclass instance. Without
+  not on the model are removed, including extra fields of a returned subclass instance, also one
+  nested in a field or list typed as the base
+  ([pydantic-models](pydantic-models.md#serialization)). Without
   either, the handler's return value is sent as is. A response model configured with
   `extra="allow"` removes nothing.
 - A returned **model instance** is not validated again field by field (`revalidate_instances="never"`
@@ -397,6 +403,7 @@ define models and dependency aliases at module level.
 - Agent returns `JSONResponse(...)` from a handler with a response model - nothing is filtered or validated.
 - Agent reads a module-level `settings` object in handlers - `dependency_overrides` cannot replace it in tests.
 - Agent writes `Depends(get_db, max_concurrency=5)` inline in each route - every route gets its own limit of 5; share one `Annotated` alias.
+- Agent puts `max_concurrency` on a dependency to bound what its sub-dependency opens - the sub-dependency runs before the slot is taken, so every waiting request already holds a session.
 - Agent relies on a middleware deadline to bound a slow `yield` dependency cleanup - from FastAPI 0.162.7 a deadline that fired during the handler waits for the cleanup; an `asyncio.timeout` that fires during the cleanup cuts it off instead.
 
 ## Official sources

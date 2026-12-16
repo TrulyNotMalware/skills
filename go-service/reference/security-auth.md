@@ -304,6 +304,10 @@ different forged `X-Forwarded-For` (3/7 is 3 × 200, then 7 × 429):
   right; with no proxy use the parsed peer address. Reported by: none — test or review.
 - **Trusting `X-Forwarded-For` assumes the port is reachable only through your proxies.** Behind a real
   `httputil.ReverseProxy`, `ClientIP(r, 1)` returned the proxy-seen address despite a forged entry.
+- **A layer that rewrites `r.RemoteAddr` breaks `ClientIP(r, 0)` and forges its input**: behind chi's
+  `middleware.RealIP` a request with `X-Real-IP: 6.6.6.6` arrived with `r.RemoteAddr == "6.6.6.6"`
+  (no port), and `netip.ParseAddrPort` returned `not an ip:port` ([http-server](http-server.md#frameworks)).
+  Remove such a layer and count hops here. Reported by: `staticcheck SA1019` (chi v5.3.2–v5.5.0).
 
 ## Host header
 

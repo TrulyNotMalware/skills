@@ -4,7 +4,7 @@ Declarative transactions work through proxies. Most Kotlin-specific failures com
 proxy cannot see: final members, self-calls, exception types that do not trigger rollback, and
 threads that change under coroutines. API names below were checked against Spring Framework 7.0 and
 7.1. Statements that name 7.1.0 (Boot 4.2.0) were re-run there; not re-run on 4.2: the
-`REQUIRES_NEW` pool exhaustion, `rollbackOn = ALL_EXCEPTIONS`, and the coroutine notes.
+`REQUIRES_NEW` pool exhaustion and the coroutine notes.
 
 Contents: [Boundaries](#boundaries) · [Proxy rules in Kotlin](#proxy-rules-in-kotlin) ·
 [Rollback rules](#rollback-rules) · [Propagation](#propagation) ·
@@ -89,8 +89,10 @@ Choose one approach and apply it consistently:
 
 1. Project-wide: `@EnableTransactionManagement(rollbackOn = RollbackOn.ALL_EXCEPTIONS)` on a
    configuration class (Spring Framework 6.2+). Boot's own transaction-management configuration then
-   backs off, so also set `proxyTargetClass = true` (Boot's default) to keep class-based proxies for
-   beans that implement interfaces.
+   backs off, but class-based proxying does not change: it comes from `spring.aop.proxy-target-class`
+   (default `true`), so `proxyTargetClass = true` on the annotation is not needed. A `@Transactional`
+   bean implementing an interface stayed a CGLIB proxy, and an `IOException` rolled back (Boot 4.1.1,
+   4.1.3 and 4.2.0, measured).
 2. Per method: `@Transactional(rollbackFor = [Exception::class])`.
 3. Convention: domain exceptions extend `RuntimeException`, and I/O exceptions are wrapped at the
    boundary.
@@ -160,6 +162,12 @@ class OrderStatusFacade(private val orderService: OrderService) {
   the first failure (7.1.0: the second attempt joined and the call ended in `UnexpectedRollbackException`).
 - `maxRetries` counts retries **after** the first call: `maxRetries = 3` means up to 4 invocations.
   When `@Retryable` gives up, the caller receives the last original exception (not wrapped; 7.1.0).
+- On Framework 7.0.9 under JDK proxies (`spring.aop.proxy-target-class=false`), `@Retryable` and
+  `@ConcurrencyLimit` on the implementation of an interface-typed bean did not apply: one call and no
+  retry, and the limited method threw `IllegalStateException: No @ConcurrencyLimit annotation found`.
+  7.0.11 (Boot 4.1.3) and 7.1.0 retried and limited correctly, and with Boot's default class proxies
+  all three did (measured; `@Async` worked in every case). On 7.0.9 with JDK proxies, move to a later
+  7.0.x patch.
 - Programmatic `RetryTemplate` (Framework 7) wraps the failure in `RetryException` when retries end,
   including exceptions that were never retryable. Inspect `cause` (or the suppressed exceptions)
   instead of catching the original type around `execute`.

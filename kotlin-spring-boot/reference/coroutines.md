@@ -58,6 +58,11 @@ convenience helpers, not suspend adapters. Offload blocking calls explicitly
 
 - Start child coroutines inside `coroutineScope { }`. The function returns only when all children
   finish; a failing child cancels its siblings and the scope rethrows the failure.
+- **A `try`/`catch` around `await()` does not contain a failed `async` in `coroutineScope { }`.**
+  The failed child has already cancelled the scope: the catch block runs, then the scope rethrows
+  the original exception and cancels the other children (measured: the fallback ran, the sibling
+  never finished, the caller got the `IOException`; kotlinx-coroutines 1.11). Catch inside the
+  `async` block, or use `supervisorScope { }`; both returned the fallback and let the sibling finish.
 - In `supervisorScope { }` a failing **child** does not cancel its siblings. But an exception that
   escapes the scope's own body (for example rethrown by `await()` of a failed `async`) still cancels
   everything. Handle each `await()` where partial results are acceptable.
@@ -102,6 +107,16 @@ class BackgroundJobs : DisposableBean {
 - Timeouts: `withTimeout` throws `TimeoutCancellationException` (a `CancellationException`), which
   cancels the block. `withTimeoutOrNull` returns `null`. Set explicit timeouts on remote calls too; a
   coroutine timeout does not close a blocking socket.
+- **A timeout that escapes a `launch` leaves no trace.** A direct caller of `withTimeout` gets the
+  exception like any other, but when it ends a `launch`ed coroutine it counts as cancellation, not
+  failure: the coroutine ends cancelled, the scope's `CoroutineExceptionHandler` is not called,
+  nothing is logged, and the scope and its other children keep running (kotlinx-coroutines 1.11,
+  scopes with `Job()` and `SupervisorJob()`; also when the timeout comes out of `await()` inside the
+  `launch`). An `IllegalStateException` from the same `launch` did reach the handler. In background
+  work, use `withTimeoutOrNull` and handle `null`, or catch `TimeoutCancellationException` around the
+  `withTimeout` call and log it. Catching that type does not swallow an outer cancellation:
+  cancelling the coroutine during the `withTimeout` raised a `JobCancellationException`, which
+  passed that `catch`.
 - CPU loops should call `ensureActive()` or `yield()` so cancellation can take effect.
 - Cleanup that must run after cancellation goes in `finally`. Wrap suspending cleanup in
   `withContext(NonCancellable) { }`, and only cleanup. Keep it bounded: code there cannot be cancelled,
@@ -163,7 +178,10 @@ class BackgroundJobs : DisposableBean {
   the context is propagated. Resolve the principal at the start of the handler and pass it along.
 - **`@Scheduled`** supports `suspend fun` only with the Reactor bridge on the classpath. Without it the
   **application fails to start** ("Only no-arg methods may be annotated with @Scheduled", because
-  the compiled method takes a `Continuation`). Each run is a new coroutine.
+  the compiled method takes a `Continuation`). Each run is a new coroutine. A run that throws or
+  times out is logged at **WARN** ("Unexpected error occurred in scheduled reactive task", with the
+  `TimeoutCancellationException`), while a blocking `@Scheduled` method's failure is logged at
+  ERROR by `TaskUtils$LoggingErrorHandler` (Framework 7.1, Boot 4.2); alerts on ERROR lines miss the suspend jobs.
 - **`@KafkaListener`** `suspend fun` needs `reactor-core` and `kotlinx-coroutines-reactor`; without
   them the container stops ([messaging-outbox](messaging-outbox.md#consuming)).
 - **`@Async`** does not accept `suspend` functions: the context starts, and each call fails with
@@ -178,6 +196,10 @@ class BackgroundJobs : DisposableBean {
   Jackson serializes the `Flow` object itself and the client gets `200` with `{}`.
 - Proxy-based advice on `suspend` functions is feature-specific. Check the feature's documented
   coroutine support before relying on `@Transactional`, `@Cacheable`, or `@Retryable` there.
+  `@Cacheable` on a `suspend fun` caches the returned value on Framework 7.1 when
+  `kotlinx-coroutines-reactor` is present; without it, after a call that suspended, the next call
+  with that key hangs
+  ([caching](caching.md#which-cache-you-get)).
 
 ## Flow and channels
 
@@ -222,6 +244,9 @@ class BackgroundJobs : DisposableBean {
 - Agent adds `PropagationContextElement` and expects MDC to follow - register the MDC accessor, or use `MDCContext()`.
 - Agent emits from inside `withContext` in `flow { }` - move `emit` outside or use `flowOn`.
 - Agent hard-codes dispatchers - tests cannot control them.
+- Agent puts `withTimeout` inside `scope.launch { }` for background work - a timeout ends the coroutine as cancelled, with no handler call and no log; use `withTimeoutOrNull` or catch `TimeoutCancellationException` and log.
+- Agent catches a failed `await()` inside `coroutineScope` as a fallback - the scope still rethrows and cancels the siblings; catch inside `async` or use `supervisorScope`.
+- Agent alerts only on ERROR logs from scheduled jobs - a failing or timed-out `suspend` `@Scheduled` run is logged at WARN.
 
 ## Official sources
 

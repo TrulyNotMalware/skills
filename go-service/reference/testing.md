@@ -183,6 +183,9 @@ of a loopback client, so match `Timeout()`, not the message.
 - **A handler that ignores its context holds the cleanup**: with `time.Sleep(time.Minute)` the test
   passed in 1 ms while the registered `Close` waited in fake time and logged the 5-second warning.
   Reported by: none — test or review.
+- **A test that sleeps exactly as long as the code under test** wakes in no fixed order with it
+  and failed about half the runs; follow the sleep with `synctest.Wait()` (the go-style skill,
+  testing, has the measurement and the `synctest.Sleep` gate). Reported by: none — test or review.
 
 ## Databases in tests
 

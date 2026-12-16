@@ -193,6 +193,13 @@ proxy and throw `LazyInitializationException` once it is detached ("Could not in
 session" and "could not retrieve real entity class ... no Session"). `final` keeps the proxy subclass from overriding the methods. Reading `other.id` on a proxy
 returns the identifier without initializing it.
 
+The widely copied variant without `final` (`if (other !is Order) return false`, then
+`override fun hashCode() = javaClass.hashCode()`) behaves differently, because `plugin.jpa` opens
+both methods and the proxy forwards them to the entity (Hibernate 7.4.15, H2): `hashCode()` on an
+uninitialized reference loaded the row (one SELECT), and on a detached uninitialized reference it
+threw `LazyInitializationException`, as did adding the reference to a `HashSet` and `ref == loaded`
+(`loaded == ref` returned `true`). The `final` + `effectiveClass` version above did none of these.
+
 Never include collections, associations, or mutable fields in `equals`, `hashCode`, or `toString`.
 
 ## Repositories
@@ -375,7 +382,9 @@ entity is the aggregate; do not introduce a second model into a project that doe
 
 ## Schema changes
 
-Migration tools (Flyway, Liquibase) are out of scope here; these rules hold with any of them.
+Migration tools (Flyway, Liquibase) are out of scope here; these rules hold with any of them. In
+Boot 4 a migration runs only with the Boot module on the classpath (`spring-boot-flyway` or
+`spring-boot-liquibase`, which the starters bring); the bare library starts without migrating ([gradle-build](gradle-build.md#excluding-dependencies)).
 
 - `spring.jpa.hibernate.ddl-auto=update` never drops tables or columns and does not report unmapped
   ones. It does alter column types on Hibernate 7.4 (7.4.15 on PostgreSQL re-run): a shortened
@@ -405,6 +414,7 @@ Migration tools (Flyway, Liquibase) are out of scope here; these rules hold with
 ## Gotchas
 
 - Agent writes a `data class` entity - use a regular class with explicit identity rules.
+- Agent writes entity `equals`/`hashCode` without `final` (`hashCode() = javaClass.hashCode()`) - `plugin.jpa` opens them, so `hashCode()` on a lazy reference loads the row, and on a detached one (`HashSet` add, `ref == other`) throws `LazyInitializationException`.
 - Agent writes `private set` on an entity property - compile error once entities are opened; use `protected set`.
 - Agent omits `allOpen` on Kotlin older than 2.3.20 - entities stay final and lazy to-one
   associations cannot be proxied. (Adding one on 2.3.20+ is redundant, not wrong.)

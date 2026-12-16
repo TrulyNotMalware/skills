@@ -97,6 +97,12 @@ class OrderEventsListener(private val handler: OrderEventHandler) {
   container wait for those pending results, but only within the container's shutdown timeout (10 s
   by default; from the property metadata and source, not run). Prefer blocking listeners that
   call blocking services ([transactions](transactions.md#coroutines)).
+- **A new consumer group starts at the end of the topic.** Boot does not set
+  `spring.kafka.consumer.auto-offset-reset`, so Kafka's `latest` applies to a group with no committed
+  offsets: a new listener, or a renamed `groupId`, skips everything already in the topic without an
+  error (Boot 4.2.0 with `@EmbeddedKafka`: a group started after three sends received only later
+  records; with `earliest` it received all). Choose `earliest` or `latest` per listener, and treat a
+  `groupId` change as a decision about the backlog.
 - **Offset commit follows the listener's return.** The container commits after the listener returns
   normally (default `AckMode.BATCH`; `RECORD` commits per record). If the listener throws, the record
   is redelivered by the error handler. If it "succeeds" by swallowing the exception, the record is
@@ -334,6 +340,7 @@ Custom relay rules:
 - Agent forgets CDC tombstones and the relay's own update events - skip `null` values and non-`PENDING` after-images.
 - Agent puts `@Async` on a `BEFORE_COMMIT` staging listener, or stages with a plain `@EventListener` under an async multicaster - the row is written outside the publisher's transaction, or not at all.
 - Agent claims a batch and trusts the affected-row count - select the claimed rows by a claim token.
+- Agent renames a listener's `groupId` or adds a listener to an existing topic - with Boot's unset `auto-offset-reset` (Kafka's `latest`) the new group silently skips the backlog; set it deliberately.
 - Agent lets an `Error` escape a `@KafkaListener` - the error handler never sees it; that consumer stops, nothing restarts it, and an `Error` thrown while parsing the record repeats after every restart.
 
 ## Official sources
