@@ -168,7 +168,7 @@ kotlin {
   Flyway or Liquibase entry in the conditions report (Boot 4.2.0, H2; the starter migrated). A
   library-only declaration carried over from a Boot 3 build is the usual cause. Declare the starter,
   or the Boot module when you declare pieces (`spring-boot-flyway` alone migrated and brought
-  `flyway-core`; `spring-boot-liquibase` alone not run).
+  `flyway-core`, and `spring-boot-liquibase` alone did the same with `liquibase-core`).
 
 ## Build behavior and verification
 

@@ -288,11 +288,12 @@ class PricingGateway(private val pricingRestClient: RestClient) {
   (JDK 21.0.13 and 25.0.5, platform and virtual threads; that the JDK closes the stream first is from
   the JDK 25 source). `RestClient` on the `jdk` transport, read with
   `retrieve().body(String::class.java)`, surfaced the same chain as
-  `RestClientException: Error while extracting response for type [...]` (Framework 7.1.0; `simple` and
-  `http-components` not run). Reads inside `exchange { }` were not run; from the Framework 7.1.0
-  bytecode, an `IOException` from reading the body stream directly there becomes a
+  `RestClientException: Error while extracting response for type [...]` (Framework 7.1.0). Inside
+  `exchange { }`, the `IOException` from reading the body stream directly becomes a
   `ResourceAccessException`, the type retry policies usually treat as transient, while `bodyTo(...)`
-  goes through the same conversion as `retrieve()` and throws `RestClientException`.
+  goes through the same conversion as `retrieve()` and throws `RestClientException`. On the `simple`
+  transport the interrupt did not unblock the read: the thread was still blocked 5 s later, so set a
+  read timeout there (`http-components` not run).
   A `catch` that retries or reports this as a transport failure must check
   `Thread.currentThread().isInterrupted` first; on a platform thread, a retried `send` with the flag
   still set threw `InterruptedException` at once. The kotlin-style skill (exceptions) has the catch
