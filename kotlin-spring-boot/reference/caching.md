@@ -2,8 +2,8 @@
 
 `@Cacheable`/`@CachePut`/`@CacheEvict` with Kotlin types on Boot 4.2.0 (Framework 7.1.0, Spring Data
 Redis 4.2.0 on Lettuce, Jackson 3.1), Kotlin 2.5.0. Every statement below was run against Boot's
-default in-memory cache and a Redis 8 cluster (cluster-mode client), and again on a standalone Redis 8;
-only the counts of the asynchronous writes differed.
+default in-memory cache and a Redis 8 cluster (cluster-mode client), and again on a standalone Redis 8
+(the bare `Instant` case only there); only the counts of the asynchronous writes differed.
 Transaction boundaries themselves are in [transactions](transactions.md#after-commit-side-effects).
 
 Contents: [Which cache you get](#which-cache-you-get) · [Redis defaults](#redis-defaults) ·
@@ -43,7 +43,7 @@ Boot's Redis cache configuration (Boot 4.2, Data Redis 4.2):
 | Value serializer | JDK serialization | Values must implement `java.io.Serializable`. A Kotlin `data class` does not, so each call runs the method and then throws `IllegalStateException: Cannot serialize value of type ... without a serializer`; nothing is stored |
 | `spring.cache.redis.time-to-live` | unset | Entries never expire (`TTL` returned -1) |
 | `spring.cache.redis.key-prefix` | unset | Key is `<cache name>::<key>`, so applications that share a Redis and a cache name read each other's entries. With a prefix: `<prefix><cache name>::<key>` |
-| Writes (`put`, `evict`) | asynchronous on Lettuce | The call returns before Redis applies it: on a cluster 13–15 of 20 immediate reads after a `put` missed and 14 of 20 after an `evict` still saw the entry; on a standalone Redis 0–13 and 1–11 of 20, varying by run. On Jedis 0 of 20 missed after a `put` or an `evict` |
+| Writes (`put`, `evict`) | asynchronous on Lettuce | The call returns before Redis applies it: on a cluster 13–15 of 20 immediate reads after a `put` missed and 14 of 20 after an `evict` still saw the entry; on a standalone Redis 0–13 and 0–11 of 20, varying by run. On Jedis 0 of 20 missed after a `put` or an `evict` |
 | Transactions | not transaction-aware | Evictions and puts are not tied to commit or rollback ([below](#cache-writes-and-transactions)) |
 | `null` | cached | Stored as a JDK-serialized marker, also when the value serializer is JSON |
 
@@ -71,11 +71,12 @@ Measured with `data class Product(val id: Long, val name: String)` (no no-arg co
   `java.util.Collections$SingletonList` (`listOf(a)`), `kotlin.collections.EmptyList` (`emptyList()`).
 - Data Redis 4.2 writes the type id for final Kotlin classes too (`"@class":"com.example.Product"`).
 
+A method that returns a bare `Instant` does not round-trip with the configuration below: it is stored
+as a JSON string without a type id, and the second call throws `ClassCastException: class
+java.lang.String cannot be cast to class java.time.Instant`. Return a data class that holds it.
+
 A configuration that round-tripped data classes (an `Instant` field included), lists, `emptyList()` and
-`null`, and kept `spring.cache.redis.time-to-live`. A method that returns a bare `Instant` does not
-round-trip: it is stored as a JSON string without a type id, and the second call throws
-`ClassCastException: class java.lang.String cannot be cast to class java.time.Instant`. Return a data
-class that holds it:
+`null`, and kept `spring.cache.redis.time-to-live`:
 
 ```kotlin
 import org.springframework.boot.cache.autoconfigure.RedisCacheManagerBuilderCustomizer

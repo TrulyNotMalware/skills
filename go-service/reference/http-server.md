@@ -350,9 +350,9 @@ mux on a loopback address. Reported by: `golangci:gosec (opt-in)` G108 on a blan
   outside, set in one added with `r.Use`. Reported by: none — test or review.
 - **chi client IPs.** Up to v5.3.2, `middleware.ClientIPFromXFF("10.0.0.0/8")` gave a client
   connecting straight from 127.0.0.1 the forged `6.6.6.6` from `X-Forwarded-For: 6.6.6.6, 10.0.0.5`;
-  v5.4.0 and v5.5.0 gave `127.0.0.1` (GHSA-j6qf-3m9c-vwj3), and panic at startup when no prefix is
-  given. `ClientIPFromHeader("X-Real-IP")` without trusted prefixes still returns whatever any peer
-  sends (v5.5.0). Up to v5.4.0, `SupressNotFound` could
+  v5.4.0 and v5.5.0 gave `127.0.0.1` (GHSA-j6qf-3m9c-vwj3), and `ClientIPFromXFF()` with no prefix panics
+  at startup on both. `ClientIPFromHeader("X-Real-IP")` without trusted prefixes returns any IP
+  address a peer sends (v5.3.2 to v5.5.0). Up to v5.4.0, `SupressNotFound` could
   route a mounted request to an outer handler past the child's middleware (GHSA-rqrp-8cg2-5958;
   advisory, not run). `middleware.RealIP` (all three versions) replaced `r.RemoteAddr` with
   `X-Real-IP`, `True-Client-IP` or the leftmost `X-Forwarded-For` as the client sent it, without a

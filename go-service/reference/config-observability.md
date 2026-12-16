@@ -379,7 +379,7 @@ func run(ctx context.Context, exp sdktrace.SpanExporter) error {
 - **A full batch queue drops spans and reports nothing by default** `(otel v1.48)`: the default processor
   (queue 2048, batches of 512) with an exporter needing 50 ms per batch and 20,000 spans ended in a
   loop exported 2,560 in each of 6 runs; `Shutdown` returned nil and the error handler was never called
-  (only a logger set with `otel.SetLogger` at verbosity 8 printed `total_dropped`).
+  (a logger set with `otel.SetLogger` at verbosity 8 printed `total_dropped`).
   `sdktrace.WithBlocking()` exported all 20,000, but `span.End` then waited for queue space in the
   caller's goroutine (slowest 51 ms; the loop took 1.8 s instead of 12–23 ms). Size the queue
   (`WithMaxQueueSize`) for bursts, and block only where that wait is acceptable. Reported by: none —

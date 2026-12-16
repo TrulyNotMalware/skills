@@ -37,7 +37,7 @@ opentelemetry-instrumentation-fastapi 0.66b3 (HTTP, ORM-on-SQLite, tooling and s
 against real uvicorn on asyncio and uvloop, h11 and httptools; claims that need PostgreSQL 17,
 Redis 8.12, Docker or nginx re-run with asyncpg 0.32, redis-py 8.2 and arq 0.25 and 0.28; Kafka
 claims re-run with aiokafka 0.15 against Kafka 4.3, three brokers),
-and extended 2026-12-04 on FastAPI 0.165.1 (0.146, 0.147, 0.150, 0.155, 0.161.1 and 0.162.0 for
+and extended 2026-12-04 on FastAPI 0.165.1 (0.146 to 0.150, 0.155, 0.161.1 and 0.162.0 for
 version boundaries), uvicorn 0.55.0, opentelemetry-sdk 1.45.3, python-jose 3.5.0, pytest-xdist
 3.8.0, pip 26.3 and uv 0.13.12 (the statements added that day; the passlib and bcrypt statements
 re-run on passlib 1.9.6 and bcrypt 5.1.0, except the hashing time; pydantic-settings 2.16.4 and httpx2 2.17.1 were

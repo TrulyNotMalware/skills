@@ -172,7 +172,7 @@ warn_required_dynamic_aliases = true
   `FastAPI(root_path=...)` is deprecated (FastAPI 0.146 and 0.165) and emits a
   `FastAPIDeprecationWarning`, a `UserWarning`: `-W error::DeprecationWarning` lets it pass, while a
   pytest run with `filterwarnings = error` fails where the app is built (opentelemetry-api 1.45.3).
-  From opentelemetry-api 1.46, importing FastAPI 0.165.1 itself raises a `DeprecationWarning` for
+  From opentelemetry-api 1.46, importing FastAPI 0.165.1 itself emits a `DeprecationWarning` for
   `opentelemetry._logs`, so both runs fail at the import unless that message is ignored.
 - `--timeout-graceful-shutdown` bounds in-flight requests and background tasks at shutdown, not
   the `lifespan` shutdown code, which uvicorn awaits without any limit afterwards; without the

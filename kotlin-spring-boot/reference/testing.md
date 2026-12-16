@@ -597,7 +597,7 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   `latest` and skips records sent before its partitions were assigned. A spec that sent right after
   the context started lost the record in 3 of 3 runs on one machine and in 3 of 9 on another
   (pre-created topic; 0 of 6 with an auto-created one), and a listener started after three sends got
-  only a later record (Boot 4.2.0, Spring Kafka 4.2.0, `@EmbeddedKafka`). Set
+  only a later record (Boot 4.2.0, Spring Kafka 4.2.0, embedded broker). Set
   `spring.kafka.consumer.auto-offset-reset=earliest` for the test (every record arrived), or wait with
   `ContainerTestUtils.waitForAssignment` before sending. A consumer built from
   `KafkaTestUtils.consumerProps` already uses `earliest`, so it sees records the application's

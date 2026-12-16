@@ -292,8 +292,8 @@ class PricingGateway(private val pricingRestClient: RestClient) {
   `exchange { }`, the `IOException` from reading the body stream directly becomes a
   `ResourceAccessException`, the type retry policies usually treat as transient, while `bodyTo(...)`
   goes through the same conversion as `retrieve()` and throws `RestClientException`. On the `simple`
-  transport the interrupt did not unblock the read: the thread was still blocked 5 s later, so set a
-  read timeout there (`http-components` not run).
+  transport, on a platform thread, the interrupt did not unblock the read: the thread was still
+  blocked 5 s later, so set a read timeout there (virtual threads and `http-components` not run).
   A `catch` that retries or reports this as a transport failure must check
   `Thread.currentThread().isInterrupted` first; on a platform thread, a retried `send` with the flag
   still set threw `InterruptedException` at once. The kotlin-style skill (exceptions) has the catch

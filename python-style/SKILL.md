@@ -28,7 +28,7 @@ Verified 2026-10-01 by running code on these versions, extended 2026-10-13, 2026
 re-verified 2026-10-26 on ruff 0.17.2, mypy 2.4.0, ty 0.0.92 (pytest 9.1.1, Python 3.14.0), and
 re-verified 2026-12-03 on Python 3.15.2 (3.14.0 and 3.14.10 for comparison), ruff 0.17.6 (0.16.10 and
 0.17.2 for comparison), mypy 2.4.1, ty 1.0.0 (0.0.92 for comparison), pyright 1.1.414 and pytest 9.2.0,
-and extended 2026-12-04 on pytest-xdist 3.8.0 (pytest 9.1.1 for comparison), pip 26.3 and uv
+and extended 2026-12-04 on pytest-xdist 3.8.0 and 3.9.0 (pytest 9.1.1 for comparison), pip 26.3 and uv
 0.13.12, with every ty statement re-run on ty 1.1.0 (no change from 1.0.0).
 Version-bound statements are tagged `(Python 3.15)`, `(ruff 0.17)`, `(mypy 2.4)`, `(pytest 9.2)`,
 `(ty 1.0 and 1.1)` or `(pyright 1.1.414)`.

@@ -257,8 +257,8 @@ enable_error_code = ["ignore-without-code", "deprecated"]
   missing comma between two strings in a list is merged into one literal and is not reported
   afterwards ([idioms](idioms.md#strings-numbers-and-time)).
 - In a uv project, `uv format` runs a Ruff that uv picks, not the locked one: with `ruff==0.16.10`
-  locked and installed, uv 0.13.12 downloaded Ruff 0.15.22 and formatted with it (with `--offline` it
-  fails). Run `uv run ruff format`, or `uv format --version <pinned>`, so that the
+  locked and installed, uv 0.13.12 downloaded Ruff 0.15.22 and formatted with it (with `--offline`
+  it fails unless `--version` names a downloaded one). Run `uv run ruff format`, or `uv format --version <pinned>`, so that the
   pinned Ruff does the formatting.
 - ruff and mypy overlap but neither replaces the other: `ANN` insists on `-> None` for every
   `__init__`, which mypy `strict` does only when no parameter is annotated; mypy rejects a bare
