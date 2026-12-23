@@ -1,6 +1,6 @@
 # Goroutines, channels, context and sync
 
-Applies to Go 1.27.4 with a go.mod `go` line of 1.26 or later, and `golang.org/x/sync` v0.25.0 for
+Applies to Go 1.27.5 with a go.mod `go` line of 1.26 or later, and `golang.org/x/sync` v0.25.0 for
 errgroup. That x/sync version requires `go 1.26.0` (from its go.mod); older go lines pin an older
 x/sync. Tags and labels are explained in [tags and
 labels](versions-tools.md#reported-by-vocabulary). Concurrency bugs pass a quick test because the
