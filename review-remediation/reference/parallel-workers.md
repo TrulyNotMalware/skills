@@ -10,6 +10,11 @@ Contents: [Before spawning](#before-spawning) · [While they run](#while-they-ru
 ## Before spawning
 
 - **Fix the base commit and each worker's file ownership.**
+- **Check what the plan says the code does before the brief goes out.** Let a read-only reviewer compare
+  each "X sends to Y" or "Z picks the version" in the plan with the source, also when an exploration
+  report exists. In one run this found, before any code was written, that the message builder ignored
+  the field the plan used for the recipient: every fallback message would have gone back to the
+  channel that had just refused it.
 - **Do not assume a harness-created worktree starts from your branch.** In one run the
   isolated worktrees were created from the default branch, so every cited file and line was off.
   Either create the worktrees yourself at the base commit, or make each worker's first action a
@@ -91,6 +96,8 @@ Contents: [Before spawning](#before-spawning) · [While they run](#while-they-ru
 
 - Agent spawns workers into harness-created worktrees and trusts their base - the base is the
   default branch and the review's line numbers no longer match.
+- Agent briefs workers from a plan whose mechanism was never compared with the source - each worker
+  implements a feature that cannot work.
 - Agent runs a git command a worker was denied - the coordinator launders the permission
   decision.
 - Agent lets several workers build one tree at once - shared build output breaks and looks like

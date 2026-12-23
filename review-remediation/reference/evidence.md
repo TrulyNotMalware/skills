@@ -4,7 +4,8 @@ Use this when you are about to rely on a probe, a negative result, a test enviro
 measurement or a default, to write a finding into documentation, or to edit many files by
 script. Each rule comes from an observed run.
 
-Contents: [Evidence rules](#evidence-rules) · [Editing many files by script](#editing-many-files-by-script) ·
+Contents: [Evidence rules](#evidence-rules) · [Pins that a wrong fix survives](#pins-that-a-wrong-fix-survives) ·
+[Editing many files by script](#editing-many-files-by-script) ·
 [Gotchas](#gotchas)
 
 ## Evidence rules
@@ -15,7 +16,16 @@ Contents: [Evidence rules](#evidence-rules) · [Editing many files by script](#e
   said a lost status write would "re-deliver under a new event id"; the code's recovery sweep
   reclaims the same row, so the id never changes and the deduplication advice written from the
   finding was wrong. The finding was right about the risk and wrong about the path, and the
-  path was copied (caught by a second, independent review).
+  path was copied (caught by a second, independent review). What **you** deduce from a finding is
+  the same kind of claim. From "the sweep decodes without a version check" a coordinator concluded
+  "so after a rollback the old binary drops every row" and wrote it into a decision record; the JSON
+  library ignores unknown properties by default, and the old binary would have answered them.
+- **Audit "every", "all" and "no other" with a search before writing them.** "Every command reply has
+  the fallback" rested on one shared error handler; it covered only the exception path, and two
+  replies without the fallback turned up in a search of the call sites.
+- **Compare a set of codes with the vendor's table entry by entry.** A fix handled the error codes the
+  finding named; the session had the vendor's error table open and nobody compared the two, so one
+  more code of the same kind was missed by two review lanes.
 - **Check user-facing text that a plan or a fix introduces against what the product lets the user
   do, and against the module's own wording rules, before a worker gets it as an exact string.** A
   plan told users to "ask me here" in the bot's direct message, which the production manifest keeps
@@ -29,6 +39,10 @@ Contents: [Evidence rules](#evidence-rules) · [Editing many files by script](#e
 - **A negative result describes one configuration.** "Not reproduced", "no tool catches it" and
   "that property does not exist" depend on the scale, classpath, database, event loop and data
   shape you used. Vary the configuration before excluding a finding.
+- **"The documentation does not say so" describes the pages you opened.** Write the list of pages next
+  to the claim, and look at the legacy and example pages of the same documentation before acting on
+  it. In one run a true statement was removed as undocumented after three pages; the example on a
+  legacy page showed it. A second reviewer who read the same pages is not independent evidence.
 - **Check what the test environment can see.**
   - An embedded database that shares the application's clock hides mismatches between
     database-generated and application-computed timestamps (zone-less columns, a production
@@ -63,6 +77,20 @@ Contents: [Evidence rules](#evidence-rules) · [Editing many files by script](#e
   and for a secret that placeholder text becomes the key.
 - **One observation supports "under this condition, this result", nothing wider.**
 
+## Pins that a wrong fix survives
+
+Reverting the fix shows that a test notices its absence. It does not show that the test notices a fix
+that is too wide or swapped. Each of these passed the whole suite until a mutation was tried:
+
+- **Give different roles different values in a fixture.** The recipient and the publisher had the same
+  id, so sending to the wrong one passed.
+- **Pin a narrow exception type with a sibling.** A handler for a new subtype of
+  `IllegalStateException` was tested against a database exception only; widening the check to
+  `IllegalStateException` passed 138 specs. Throw another exception of the same parent type and assert
+  that it is *not* handled.
+- **Pin a membership check on both sides.** For `version in SUPPORTED` (2 to 6) the only negative test
+  used 99, so `version <= max` passed. Test a value below the range too.
+
 ## Editing many files by script
 
 - `assert old in text` before every replacement. A replacement whose anchor is missing does
@@ -80,6 +108,10 @@ Contents: [Evidence rules](#evidence-rules) · [Editing many files by script](#e
   test agrees with it.
 - Agent documents a finding's description of a mechanism ("a new id on redelivery") without tracing
   it - the risk is real, the path is not, and the documented mitigation targets the wrong path.
+- Agent concludes "so X happens" from a finding and records it as fact - the deduction needs the same
+  trace as the finding, library defaults included.
+- Agent proves a pin only by reverting the fix - a widened exception type, a one-sided range or two
+  swapped ids still pass.
 - Agent pipes the test run through `tail` before `&&` - the deploy step runs although tests failed.
 - Agent edits many files by script without asserting each anchor - a missing anchor does nothing
   and reports success.
