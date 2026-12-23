@@ -1,6 +1,6 @@
 # Types, slices, maps, strings, numbers, time and JSON
 
-Applies to Go 1.27.4 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
+Applies to Go 1.27.5 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
 ([tags and labels](versions-tools.md#reported-by-vocabulary)). These produce a plausible value: a
 JSON document missing a field, two slices sharing memory, a time nine hours off.
 
@@ -129,6 +129,29 @@ Contents: [Interfaces and embedding](#interfaces-and-embedding) · [Slices](#sli
   `CutSuffix`, `CutPrefix`. `TrimLeft(u, "http:")` happens to work on `"http://host"`, so tests
   with that input pass. Reported by: `staticcheck SA1024` only when the cutset repeats a
   character (`"https://"`); `".json"`: none.
+- **A regexp that does not start with a literal walks the input byte by byte.** `LiteralPrefix()` is
+  `"sk-"` for `sk-[A-Za-z0-9_-]{20,}` and empty with `\b` in front, `(?i)` before a letter
+  (`(?i)123-abc` keeps `"123-"`), `[sp]k-` or `(?:sk|pk)-`; check it for your pattern. 1.8 MB without a match: 0.8 ms with the prefix, 18–24 ms with `\b`, 27–36 ms with `(?i)`, at about
+  the same cost per byte from 2 KiB up (go1.26.12, 1.27.5). If most inputs have no match, first test
+  for a literal that every match contains: `strings.Contains(s, "sk-")`. For `(?i)`, `strings.ToLower`
+  alone is not equivalent: `(?i)s` also matches `ſ` (U+017F), which `ToLower` keeps.
+
+  ```go
+  var secretRE = regexp.MustCompile(`(?i)secret=\w+`)
+
+  // findSecret returns the first match of secretRE, or "".
+  func findSecret(s string) string {
+  	// ToUpper first: it turns U+017F into S.
+  	if !strings.Contains(strings.ToLower(strings.ToUpper(s)), "secret=") {
+  		return ""
+  	}
+  	return secretRE.FindString(s)
+  }
+  ```
+
+  The filter took 6.5–8.5 ms for the 1.8 MB and drops no match of an ASCII literal (every rune that
+  `(?i)` folds to a–z, and a fuzz run). It lets some non-matches through (`ı` and `İ` become `i`), so
+  the regexp still decides. Reported by: none — test or review.
 
 ## Numbers
 
@@ -190,6 +213,62 @@ Contents: [Interfaces and embedding](#interfaces-and-embedding) · [Slices](#sli
   ```
 
   Reported by: none — test or review; run the test under two `TZ` values.
+- **`time.Date` moves a wall time that DST skips, back or forward depending on the zone.** 02:30 on
+  the spring change became 01:30 in America/New_York and 03:30 in Europe/Berlin; in the repeated
+  autumn hour it picked the first 01:30 in New York and the second 02:30 in Berlin. Slots in clock
+  order are then not in time order: with slots 01:45 and 02:30 and now 01:50 in New York, walking from
+  the last slot down returned 01:30. Build every candidate and take the latest that is not after now:
+
+  ```go
+  // Slot is a daily wall-clock time.
+  type Slot struct{ Hour, Min int }
+
+  // lastSlot returns the latest slot of today or yesterday that is not after now. In a repeated
+  // hour a slot counts once, at its first occurrence.
+  func lastSlot(now time.Time, slots []Slot) time.Time {
+  	y, m, d := now.Date()
+  	var last time.Time
+  	for _, day := range []int{d - 1, d} {
+  		for _, s := range slots {
+  			t := firstAt(time.Date(y, m, day, s.Hour, s.Min, 0, 0, now.Location()))
+  			if !t.After(now) && t.After(last) {
+  				last = t
+  			}
+  		}
+  	}
+  	return last
+  }
+
+  // firstAt returns the first instant with t's wall clock time; time.Date may pick the second.
+  func firstAt(t time.Time) time.Time {
+  	_, offset := t.Zone()
+  	_, before := t.Add(-3 * time.Hour).Zone() // longer than any DST shift
+  	first := t.Add(time.Duration(offset-before) * time.Second)
+  	if first.Hour() == t.Hour() && first.Minute() == t.Minute() {
+  		return first
+  	}
+  	return t
+  }
+  ```
+
+  Without `firstAt`, 02:50 at its first pass in Berlin gave yesterday's 02:30 slot.
+
+  Reported by: none — test or review; test on both change days, in a zone on each side of UTC.
+- **`AddDate` from a time near midnight can skip or repeat a date** where DST starts at midnight west
+  of UTC (America/Santiago, America/Havana, Atlantic/Azores): the missing 00:15 becomes 23:15 of the
+  day before. In Santiago, where 2026-09-06 starts at 01:00, `AddDate(0, 0, -1)` from the 7th 00:15 and
+  `AddDate(0, 0, 1)` from the 5th 00:15 both gave the 5th 23:15. Read the date in the zone and count
+  in UTC:
+
+  ```go
+  // addDays returns the calendar date n days after t's date in t's zone.
+  func addDays(t time.Time, n int) (int, time.Month, int) {
+  	y, m, d := t.Date()
+  	return time.Date(y, m, d+n, 0, 0, 0, 0, time.UTC).Date()
+  }
+  ```
+
+  Reported by: none — test or review.
 - **`time.Parse(time.RFC3339, s)` and `json.Unmarshal` into a `time.Time` accept the offsets
   `+24:00` and `+23:60`; `Time.MarshalJSON` and `MarshalText` then fail with `timezone hour outside
   of range [0,23]`** (go1.26.1, 1.26.8, 1.26.11, 1.27.1 and 1.27.4; strict RFC 3339 parsing is disabled in
@@ -308,10 +387,13 @@ the same) and not for a scanner stored in a struct field; `go vet` 1.27 has no s
 - Agent compares `interface{}`/`any` values holding slices - panic at run time.
 - Agent slices a string at a byte index - splits a multi-byte character.
 - Agent strips an extension with `TrimRight(name, ".json")` - removes any trailing `.`, `j`, `s`, `o`, `n`.
+- Agent starts a regexp with `\b` or a case-insensitive letter and runs it over large text - no literal prefix, 20–40 times slower; a `ToLower` pre-filter in front of `(?i)` skips `ſ`.
 - Agent converts `int64` to `int32` without a range check - silent truncation.
 - Agent calls `time.Sleep(5)` - five nanoseconds.
 - Agent compares times with `==` - can be false for the same instant.
 - Agent parses a timestamp without a zone - UTC, hours off; a zone abbreviation depends on the host.
+- Agent walks daily slots from the last one down and takes the first not after now - on a DST change it returns the wrong slot.
+- Agent steps from day to day with `AddDate` near midnight - a date is skipped or repeated where DST starts at midnight.
 - Agent re-encodes a parsed RFC 3339 time - a `+24:00` offset passes `Parse` and fails `MarshalJSON` at output, with no line number.
 - Agent tags a `time.Time` field `omitempty` - the zero time is still written.
 - Agent decodes JSON numbers into `any` - large integers lose precision.

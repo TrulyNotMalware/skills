@@ -1,8 +1,8 @@
 # Versions, gates and tools
 
-Applies to the Go 1.27.4 toolchain with go.mod `go` lines from 1.21 to 1.27, staticcheck 2026.2.2,
-golangci-lint v2.15.0 and gopls v0.24.0. Every matrix below was run with those versions unless a
-row says "(docs)". Read this before trusting a "since Go 1.x" rule, a tool's silence, or a
+Applies to the Go 1.27.5 toolchain with go.mod `go` lines from 1.21 to 1.27, staticcheck 2026.2.2,
+golangci-lint v2.16.0 and gopls v0.25.0. Every matrix below was run with those versions unless a
+row says "(docs)" or names others. Read this before trusting a "since Go 1.x" rule, a tool's silence, or a
 `go fix` rewrite.
 
 Contents: [The three gates](#the-three-gates) · [Matrices](#matrices) ·
@@ -23,14 +23,14 @@ part in each:
 
 Read go.mod before applying any version rule: `go` (minimum version and language version),
 `toolchain` (the toolchain `go` switches to when `GOTOOLCHAIN` allows it), and `godebug`.
-`go mod init` writes the running toolchain's full version (`go 1.27.4` on 1.27.4, `go 1.26.11` on
-1.26.11), so a new module gets the newest semantics and checks; lower the line on purpose if the
+`go mod init` writes the running toolchain's full version (`go 1.27.5` on 1.27.5, `go 1.26.12` on
+1.26.12), so a new module gets the newest semantics and checks; lower the line on purpose if the
 code must build with an older toolchain. A library cannot rely on a `(main go ≥…)` behaviour: the
 binary that imports it decides.
 
 ## Matrices
 
-**Loop variables `(go ≥1.22)`.** Same source, toolchains 1.27.4 and 1.26.11:
+**Loop variables `(go ≥1.22)`.** Same source, toolchains 1.27.5 and 1.26.12:
 
 ```go
 func counters() []func() int {
@@ -67,9 +67,9 @@ staticcheck, golangci standard and gopls were silent on the pattern alone.
 
 | main go line | toolchain | output deterministic |
 |---|---|---|
-| 1.23 | go1.23.12, go1.24.13, go1.26.11, go1.27.4 | yes |
-| 1.24 | go1.24.13, go1.26.11, go1.27.4 | **no** (`Seed` is a no-op) |
-| 1.24 + `GODEBUG=randseednop=0` | go1.26.11, go1.27.4 | yes |
+| 1.23 | go1.23.12, go1.24.13, go1.26.12, go1.27.5 | yes |
+| 1.24 | go1.24.13, go1.26.12, go1.27.5 | **no** (`Seed` is a no-op) |
+| 1.24 + `GODEBUG=randseednop=0` | go1.26.11, go1.27.5 | yes |
 
 Reported by: `staticcheck SA1019` (deprecated) only; nothing says the call does nothing. For a
 reproducible sequence use a local generator:
@@ -91,9 +91,9 @@ fired but was not received:
 | toolchain | main go line | `cap(t.C)` | stale value after `Reset`/`Stop` | `Stop()` result | heap growth |
 |---|---|---|---|---|---|
 | 1.22.12 | 1.22 | 1 | yes | false | +42 MB |
-| 1.23.12, 1.26.8, 1.26.11 | 1.22 | 1 | yes | false | +51–53 MB |
-| 1.23.12, 1.26.8, 1.26.11 | 1.23 | 0 | no | **true** | 0 |
-| 1.27.1, 1.27.4 | any | 0 | no | true | 0 |
+| 1.23.12, 1.26.8, 1.26.12 | 1.22 | 1 | yes | false | +50–53 MB |
+| 1.23.12, 1.26.8, 1.26.12 | 1.23 | 0 | no | **true** | 0 |
+| 1.27.1, 1.27.5 | any | 0 | no | true | 0 |
 
 On 1.23–1.26 a go.mod `godebug asynctimerchan=1` brings the old semantics back (run on 1.26.8 and
 1.26.11). Go 1.27 removed the setting, with six others (next paragraph). Code that branches on
@@ -103,7 +103,7 @@ lines 1.21 and 1.22 and never in package main; nothing reports `time.After` in a
 **GODEBUG settings removed in Go 1.27 `(toolchain ≥1.27)`**: `asynctimerchan`, `gotypesalias`,
 `tls10server`, `tls3des`, `tlsrsakex`, `tlsunsafeekm`, `x509keypairleaf`. Each one at its old
 value (`asynctimerchan=1` or `2`, `gotypesalias=0`, `tls10server=1`, `tls3des=1`, `tlsrsakex=1`,
-`tlsunsafeekm=1`, `x509keypairleaf=0`), on go1.27.4:
+`tlsunsafeekm=1`, `x509keypairleaf=0`), on go1.27.5 (`//go:debug` and `go` command rows: go1.27.4):
 
 | Where the old value is set | Result |
 |---|---|
@@ -119,7 +119,7 @@ go.mod, `//go:debug` lines and the deployment's environment for the seven names 
 Reported by: `compiler` for go.mod and `//go:debug`; none for the environment.
 
 **`slices.Delete`, `Compact`, `Replace` `(toolchain ≥1.22)`.** They now zero the tail between the
-new and the old length. A go 1.21 module built with go1.22.12, 1.26.11 or 1.27.4: the old header
+new and the old length. A go 1.21 module built with go1.22.12, 1.26.12 or 1.27.5: the old header
 after `Delete([1 2 3 4 5], 1, 3)` reads `[1 4 5 0 0]` (go1.21.13: `[1 4 5 4 5]`). The returned
 slices are identical; only code that keeps using the old header changes. Discarding the result as a bare
 statement is reported by `vet` unusedresult; `_ =` and reading the old header: none — test or review.
@@ -173,28 +173,50 @@ passed (printf), and lowering it silently changes behaviour (loops, routing).
 
 ## Patch releases
 
-The first patches of a line carry bugs that build, vet and test cleanly, and a `go fix`
-rewrite that does not compile. Require at least go1.27.2 on the 1.27 line and go1.26.9 on the 1.26
-line (the CI image, or a go.mod `toolchain go1.27.2` line where `GOTOOLCHAIN` allows switching).
-Every row was run on both sides of the fix; the gate is the toolchain, whatever the `go` line, except
-in the `go fix` row: errorsastype rewrites only modules at `go 1.26` or later:
+Patch releases fix bugs that build, vet and test cleanly. Require at least go1.27.5 on the 1.27 line
+and go1.26.12 on the 1.26 line (the CI image, or a go.mod `toolchain go1.27.5` line where
+`GOTOOLCHAIN` allows switching): the first four rows are in every earlier release run here, 1.25.14
+included. Every row was run on both sides of the fix, if there is one; the gate is the toolchain,
+whatever the `go` line, except in the `go fix` row: errorsastype rewrites only modules at `go 1.26`
+or later:
 
-| Bug (1.27 backport issue) | Silent on (run) | Fixed on (run) |
+| Bug (issue) | Silent on (run) | Fixed on (run) |
 |---|---|---|
+| HTTP client behind an `https://` proxy that negotiates HTTP/2: after a `GET http://H/`, a `GET https://H/` to the same `host:port` went to the proxy itself, without `CONNECT` or TLS to the origin; the proxy could read it, `Authorization` included, and its answer came back as a 200 (golang/go#83384) | go1.24.13, go1.25.14, go1.26.0, go1.26.11, go1.27.0, go1.27.4 | go1.26.12, go1.27.5: HTTP/1.1 to the proxy, `CONNECT` for https |
+| Compiler, a flag set inside a loop reads as false for ever: `retried := false; for wait := !immediate; ; wait = true { if wait { backoff(retried) }; if try() { return }; retried = true }` passed `false` every time; the same loop with `if !immediate \|\| retried` was right (golang/go#83423) | go1.23.12, go1.24.13, go1.25.14, go1.26.0, go1.26.11, go1.27.0, go1.27.4 | go1.26.12, go1.27.5 |
+| `Time.ZoneBounds` on the last day of a leap year returns an `end` before the instant, so a loop stepping from one zone change to the next never advances: 2024-12-31 12:00 in New York or Berlin with Go's own tzdata (`time/tzdata`, `lib/time/zoneinfo.zip`); macOS zone files hid it until 2040 (golang/go#83118) | go1.26.11, go1.27.4 (2040: from go1.23.12) | go1.26.12, go1.27.5 (`end` is then the end of the year, not a zone change) |
+| `Resolver.LookupNetIP` drops the IPv6 zone: `fe80::1%lo0` gave `fe80::1`; `LookupIPAddr` kept it (golang/go#82552) | go1.23.12, go1.24.13, go1.25.14, go1.26.0, go1.26.11, go1.27.0, go1.27.4 | go1.26.12, go1.27.5 |
+| Compiler, `append(x, make([]T, f())...)` drops `f`'s side effects when `f` is inlined and returns a constant: with `func (e *enc) size() int { e.next++; return 4 }`, `append(b, make([]byte, e.size())...)` grew `b` by 4 and left `next` at 0. Right with `n := e.size()` first, a computed result, or `-gcflags=-l` (golang/go#83425) | go1.25.5, go1.25.14, go1.26.0, go1.26.12, go1.27.0, go1.27.5; go1.24.13 not affected | **not fixed in go1.26.12 or go1.27.5** |
 | `go vet ./...` reports nothing, exit 0, for a package an earlier `go vet` analysed only as a dependency: `go vet ./b` (b imports a), then `go vet ./...` missed a's self-assignment, and kept missing it until `go clean -cache` (an edit to a reported it; reverting the edit was silent again). An earlier `go test` or `go build` did not cause it, and a fresh cache reported it (golang/go#81861) | go1.26.0, go1.26.8, go1.27.0, go1.27.1 | go1.26.9, go1.27.2; go1.25.14 not affected |
 | `json.Marshal` calls `MarshalText` on map keys of a string kind: `map[Key]int{"a": 1}`, `Key.MarshalText` returning `"T:A"`, gave `{"T:A":1}` instead of `{"a":1}`; `GOEXPERIMENT=nojsonv2` gave `{"a":1}` (golang/go#81362) | go1.27.0, go1.27.1 | go1.27.2; 1.26.8 and 1.26.11 never |
 | `go fix` (errorsastype) rewrites `errors.As(err, &target)` whose target interface does not embed `error` into `errors.AsType[I]`, which fails to compile: `I does not satisfy error (missing method Error)` (golang/go#81389) | go1.27.0, go1.27.1 | go1.27.2 (that call is left alone; a `*fs.PathError` target is still rewritten). 1.26 toolchains have no errorsastype fixer |
 | HTTP/2 over TLS: a request sent with `:scheme http` reached the handler with `r.TLS == nil`, so code that asks "was this HTTPS?" through `r.TLS` gets no; a request with `:scheme https` kept `r.TLS` (golang/go#81816) | go1.27.0, go1.27.1 | go1.27.2; go1.26.8 and 1.26.11 set `r.TLS` |
 | HTTP/1 client: a `resp.Body.Read` running while another goroutine calls `Close` can block until the idle connection is closed (the 1.27 background drain): 5 s with `IdleConnTimeout: 5s`, 90 s with `http.DefaultTransport`; with `IdleConnTimeout` 0, until the server closes it or `CloseIdleConnections` is called (source). One flushed byte, read to EOF during `Close`: hung after 20–565 requests in 11 of 12 runs on one machine and after 456–2903 in 7 of 45 on another, up to 3000 requests a run (golang/go#81411) | go1.27.0, go1.27.1 | go1.27.2, go1.27.4, go1.26.11: no hang in 3000 requests |
 
-Reported by: the compiler for code that `go fix` already rewrote; none for the other four — test or
-review. The first row is a reporting failure itself, so a
-clean `go vet` on an affected toolchain proves nothing.
+Reported by: the compiler for code that `go fix` already rewrote; none for the others — test or
+review. The `go vet` row is a reporting failure itself, so a clean `go vet` on an affected toolchain
+proves nothing. Narrower ones, same fix releases: on amd64 `x << y` (or `>>`) and `y == 64` in one
+function gave a wrong comparison (golang/go#82838; go1.25.14, 1.26.11 and 1.27.4 under Rosetta);
+`json.Indent` with a non-blank prefix, an empty indent and input ending in a newline plus spaces
+never returned (golang/go#82107; go1.27.4, not 1.26).
+
+Two behaviours changed in go1.26.12 and go1.27.5 themselves (run against 1.26.11 and 1.27.4):
+
+- **`multipart` ignores continued file names** (`filename*0="a"; filename*1="b.txt"`, also
+  `filename*0*=`, which mail clients write for long names): when the name comes only that way,
+  `Part.FileName()` is `""`, `r.FormFile` returns `http.ErrMissingFile` and the content lands in
+  `PostFormValue`. Plain `filename=` (also next to the pieces) and `filename*=UTF-8''…` still work;
+  `mime.ParseMediaType` on the part's `Content-Disposition` joins the pieces and keeps directories.
+  Reported by: none — test or review.
+- **After the ML-KEM hybrids TLS now prefers P-384 to X25519 and P-256**: a client with the default
+  `CurvePreferences` needs a `HelloRetryRequest`, one more round trip, for every TLS 1.3 handshake
+  with a server that has only X25519, resumed ones included (none before; none with TLS 1.2 or with
+  `CurvePreferences: []tls.CurveID{tls.X25519}`). `GODEBUG=tlsdemote256ecc=0` restores the old order.
 
 ## stdversion
 
 A module whose `go` line is older than an API it calls still compiles with a newer toolchain. A
-`go 1.24` module using `errors.AsType` (1.26) and `WaitGroup.Go` (1.25), toolchain 1.27.4: builds
+`go 1.24` module using `errors.AsType` (1.26) and `WaitGroup.Go` (1.25), toolchain 1.27.5: builds
 and runs; `vet+test stdversion` reports "errors.AsType requires go1.26 or later (module is go1.24)"
 (with go1.26.8 and go1.26.11 `go test` passed, because stdversion joined the `go test` subset in
 1.27); golangci govet and gopls report it; staticcheck does not; `go test -vet=off` passes; building with
@@ -223,7 +245,7 @@ lines 1.21 to 1.27, first line at which each rewrite appeared:
   becomes `json:"at"`) and prints `ignoring alternative fix "Replace omitempty with omitzero
   (behavior change)"`. Output stays identical, because `omitempty` never omitted those fields; if
   the intent was to omit zero values, write `omitzero` by hand.
-- Not in `go fix`: `b.Loop` (gopls still suggests it at warning level), `slices.Delete`,
+- Not in `go fix`: `b.Loop` (gopls suggests it: a hint from v0.25, a warning in v0.24), `slices.Delete`,
   `append` clipping, `fmt.Appendf`. `atomictypes` leaves a field that is also read or written
   without `sync/atomic`.
 - The rewritten corpus still built, vetted and passed its tests at go 1.21, 1.24 and 1.27. Run it
@@ -237,8 +259,8 @@ lines 1.21 to 1.27, first line at which each rewrite appeared:
 | `go test` | Only 12 vet analyzers on toolchain 1.27 (11 before, without stdversion): atomic, bools, buildtag, directive, errorsas, ifaceassert, nilfunc, printf, slog, stdversion, stringintconv, tests. Runs them on packages without test files too; `-vet=off` skips them, `-vet=all` runs all 35 | copylocks, lostcancel, loopclosure, waitgroup, testinggoroutine, unusedresult, structtag, unmarshal, timeformat, defers, composites pass `go test`. `go help test` lists 11 (no `slog`) |
 | `staticcheck ./...` | SA, S, ST, U checks except the non-default SA9003, ST1000, ST1003, ST1016, ST1020–ST1023 | Never runs QF checks, not even with `-checks all`. SA5011 is gone. SA4023 was silent in `_test.go` files |
 | golangci-lint `default: standard` | errcheck, govet, ineffassign, staticcheck, unused. Its staticcheck adds QF checks, SA9003 and ST1023 | Output is filtered silently: `uniq-by-line: true` keeps one issue per line across linters; 50 issues per linter, 3 identical ones (a notice only with `-v`). A second run that cannot take the lock within 5 s exits with "parallel golangci-lint is running" and no findings unless `--allow-parallel-runners` |
-| `gopls check` | Default severity is warning | Modernizers (except bloop), unusedwrite, deprecated, QF1009 and omitzero are hints: add `-severity=hint`. `shadow` is off. Does not show SA4023, SA5000, SA1015, SA9001 |
-| `govulncheck ./...` | Reachable known vulnerabilities | Not probed here; run it when dependencies change |
+| `gopls check` | Default severity is warning | Modernizers (bloop too from v0.25), unusedwrite, deprecated, QF1009 and omitzero are hints: add `-severity=hint`. `shadow` is off. Does not show SA4023, SA5000, SA1015, SA9001 |
+| `govulncheck ./...` | Entries of the Go vulnerability database whose symbol the code reaches: exit 3 | A vulnerable package imported without that call, or another package of its module: "No vulnerabilities found.", a count, exit 0; ids only with `-show verbose`. A required module that nothing imports: not scanned. `-format json` always exits 0. Tests only with `-test`, and then not in-package ones (golang/go#80601). No network: exit 1. The standard library is the running toolchain's, not the `go` line's ([choosing a version](../SKILL.md#choosing-a-version)) |
 
 When a tool's silence matters, re-run golangci-lint with `--uniq-by-line=false
 --max-issues-per-linter=0 --max-same-issues=0`: in the probes the default output hid SA1014 behind
@@ -311,6 +333,8 @@ The references end each pitfall with **Reported by:**, using only these labels:
 - Agent drains a timer with `if !t.Stop() { <-t.C }` on Go ≥1.23 semantics - `Stop` returns true after the timer fired, so the branch changes; the drain is unnecessary.
 - Agent keeps a removed GODEBUG setting at its old value (`asynctimerchan=1`, `tlsrsakex=1`, `x509keypairleaf=0`, …) when moving to Go 1.27 - in go.mod nothing builds; in the deployment's environment the binary (and the `go` command) exit at start-up while CI stays green.
 - Agent runs go1.27.0–1.27.1 - `go vet` can stay silent from the cache, string-kind JSON map keys go through `MarshalText`, `go fix` writes code that does not compile, and HTTP bodies can hang; a 1.26 toolchain before 1.26.9 has the vet bug.
+- Agent treats any recent patch release as good enough - before go1.27.5 and go1.26.12 the compiler freezes some loop flags at false, and an `https://` proxy that speaks HTTP/2 can read https requests.
+- Agent calls a method with side effects inside `append(b, make([]byte, e.size())...)` - from Go 1.25 to 1.27.5 the side effect is dropped when the method is inlined and returns a constant; assign the size first.
 - Agent uses an API newer than the `go` line - it builds; `go test` fails on 1.27 (stdversion) and an older toolchain cannot build it.
 - Agent runs `go test` and calls the code vet-clean - copylocks, lostcancel and loopclosure are not in its subset (unless `-vet=all`).
 - Agent reads golangci-lint's default output as complete - one issue per line, 50 per linter, 3 identical.

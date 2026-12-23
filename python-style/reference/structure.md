@@ -1,6 +1,6 @@
 # Naming, modules, errors, logging and tooling
 
-Applies to Python 3.15, ruff 0.17, mypy 2.4. Layout and formatting are the formatter's job
+Applies to Python 3.15, ruff 0.17, mypy 2.5. Layout and formatting are the formatter's job
 (`ruff format`); this file covers what a formatter cannot decide. The project's existing
 conventions win over everything here.
 
@@ -114,6 +114,40 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
+- A script piped into `head` fails when the reader closes before all output fits the pipe: a
+  `BrokenPipeError` traceback, then `Exception ignored while flushing sys.stdout` and exit code 120
+  (Python 3.14 and 3.15; under `python -u`, or when one large `write` failed, only the traceback and
+  exit code 1). A few lines usually pass, so a quick check misses it. Catching the error
+  alone still ends in 120; flush inside the `try` and point stdout at `os.devnull`:
+
+```python
+import os
+import sys
+
+
+def main() -> int:
+    for number in range(100_000):
+        sys.stdout.write(f"line {number}\n")
+    return 0
+
+
+def run() -> int:
+    try:
+        code = main()
+        sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())
+```
+
+  Handle a socket's `BrokenPipeError` inside `main()`, or it ends here without a message. `SIG_DFL`
+  for `SIGPIPE` is shorter, but a write to a closed socket or an exited child then kills the process
+  too. With `pipefail` the pipeline fails in every variant (120, 1, 141). **Nothing** reports it.
 - A circular import shows up as `ImportError: cannot import name 'f' from 'a'` or as an
   `AttributeError` on a partially initialised module. Fix the structure (move the shared piece
   to a third module); do not paper over it with function-level imports everywhere.
@@ -183,7 +217,7 @@ class RateLimitError(ApiError):
   Pass `stacklevel=2` (ruff `B028`), and use `FutureWarning`, shown by default, for a change end
   users must notice at runtime. mypy reports calls to `@deprecated` functions, typeshed's included
   (`datetime.utcnow`), only with the `deprecated` error code, which `strict` does not enable
-  (mypy 2.4); the configuration below enables it.
+  (mypy 2.5); the configuration below enables it.
 - The details are in [idioms](idioms.md#exceptions).
 
 ## Logging
@@ -257,9 +291,9 @@ enable_error_code = ["ignore-without-code", "deprecated"]
   missing comma between two strings in a list is merged into one literal and is not reported
   afterwards ([idioms](idioms.md#strings-numbers-and-time)).
 - In a uv project, `uv format` runs a Ruff that uv picks, not the locked one: with `ruff==0.16.10`
-  locked and installed, uv 0.13.12 downloaded Ruff 0.15.22 and formatted with it (with `--offline`
-  it fails unless `--version` names a downloaded one). Run `uv run ruff format`, or `uv format --version <pinned>`, so that the
-  pinned Ruff does the formatting.
+  locked and installed, uv 0.13.12 and 0.14.0 downloaded Ruff 0.15.22 and formatted with it (with
+  `--offline` it fails unless `--version` names a downloaded one). Run `uv run ruff format`, or
+  `uv format --version <pinned>`, so that the pinned Ruff does the formatting.
 - ruff and mypy overlap but neither replaces the other: `ANN` insists on `-> None` for every
   `__init__`, which mypy `strict` does only when no parameter is annotated; mypy rejects a bare
   `list` or `dict`, which ruff does not.
@@ -278,7 +312,7 @@ enable_error_code = ["ignore-without-code", "deprecated"]
   `requires-python` is lower, each tool needs the floor separately. mypy checks against the
   interpreter it runs under and pyright against the Python it finds (`python` on `PATH`, or
   `--pythonpath`); neither reads `requires-python`, so set mypy `python_version` and pyright
-  `pythonVersion` to the floor. ty reads `requires-python` (ty 1.0 and 1.1). ruff takes its target from
+  `pythonVersion` to the floor. ty reads `requires-python` (ty 1.0 to 1.5). ruff takes its target from
   `requires-python` unless `target-version` is set (3.11 when neither is, since ruff 0.17; 3.10
   before); with a higher `target-version` its unsafe fixes write `type X = ...` and `def f[T]`
   (`UP`) and, at `py315`, `lazy` imports (`TC`), which the floor cannot parse. ruff does not check
@@ -297,6 +331,7 @@ enable_error_code = ["ignore-without-code", "deprecated"]
 - Agent adds a positional `bool` parameter - call sites read `f(x, True, False)`.
 - Agent reads configuration or opens a connection at module level - importing the module in a test has side effects or fails.
 - Agent writes a script without the `__main__` guard - importing it runs it.
+- Agent catches `BrokenPipeError` around `main()` without flushing inside the `try` and redirecting stdout to `os.devnull` - `script | head` still prints `Exception ignored` and exits 120.
 - Agent fixes a circular import with scattered function-level imports - the cycle is still there.
 - Agent logs with an f-string - formatted even when the level is off, and ruff `G004` fails.
 - Agent uses `logger.error` in an `except` block - no traceback in the log.
@@ -314,7 +349,7 @@ enable_error_code = ["ignore-without-code", "deprecated"]
 - Agent names an exception class `ConnectionError` or `TimeoutError` - `except ConnectionError` in that module and its importers no longer catches `ConnectionResetError`, and `except TimeoutError` misses `asyncio.timeout`.
 - Agent deprecates with `warnings.warn(..., DeprecationWarning)` and no `stacklevel=2` - nobody sees the warning outside a test run or `python -X dev`; even with it, only a main script's direct calls show it.
 - Agent relies on ruff `F811` to find a helper defined twice - definitions whose names start with `_` are skipped and the first one is dead code.
-- Agent formats a uv project with `uv format` - uv runs its own choice of Ruff (0.15.x with uv 0.13.12), not the locked one; use `uv run ruff format`.
+- Agent formats a uv project with `uv format` - uv runs its own choice of Ruff (0.15.x with uv 0.13.12 and 0.14.0), not the locked one; use `uv run ruff format`.
 
 ## Official sources
 

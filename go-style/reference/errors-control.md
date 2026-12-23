@@ -1,6 +1,6 @@
 # Errors and control flow
 
-Applies to Go 1.27.4 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
+Applies to Go 1.27.5 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
 ([tags and labels](versions-tools.md#reported-by-vocabulary)). These mistakes lose or misclassify an
 error only on the failure path, which a quick manual test never takes: test each error path.
 
@@ -99,7 +99,7 @@ sentinel is matched with `errors.Is` and the type with `errors.AsType` (`errors.
 - **`%w` with a pointer to a value-receiver error `(go ≥1.27)`.** `fmt.Errorf("op: %w", &E{})`
   where `E` implements `error`: callers matching `errors.Is(err, E{})` never match. Reported by:
   `vet+test` printf "defeats errors.Is", only in files whose `go` line is 1.27 or later, so raising
-  the `go` line makes `go test` fail on existing code. `gopls:ptrtoerror` (new in v0.24) warns at
+  the `go` line makes `go test` fail on existing code. `gopls:ptrtoerror` `(gopls ≥0.24)` warns at
   the type ("both E and *E implement the error interface, making the intent ambiguous") when the
   package converts neither `E` nor `*E` to `error` (passing `&E{}` to `fmt.Errorf` is no such
   conversion), and "E is converted to error both as a value and as a pointer" where both occur.
@@ -155,7 +155,7 @@ the same function; silent for a callee that also has a `return nil` path (the re
 package-level variable, and comparisons in `_test.go` files. `gopls:nilness` and
 `golangci:govet nilness (opt-in)` add only the same-function shape, and only where the comparison
 controls a branch (`if`, a `switch` case, a `for` condition); a returned `err == nil` is not
-reported (gopls v0.24, golangci-lint v2.15, go1.27.4).
+reported (gopls v0.25, golangci-lint v2.16, go1.27.5).
 
 ## panic and recover
 

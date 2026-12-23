@@ -1,6 +1,6 @@
 # Authentication, tokens, passwords, CORS
 
-Applies to FastAPI 0.165, Starlette 1.10, PyJWT 2.15, bcrypt 5.1. Security code fails in two
+Applies to FastAPI 0.168, Starlette 1.11, PyJWT 2.15, bcrypt 5.1. Security code fails in two
 ways: loudly at a version boundary (every login breaks after an upgrade), or silently by accepting
 what it should reject. Both kinds are listed.
 
@@ -128,7 +128,7 @@ async def me(principal: CurrentPrincipal) -> Principal:
   `OAuth2PasswordBearer` dependency on the app or on a router breaks every WebSocket route under it
   with a `500` on FastAPI 0.142 and 0.143 (no `Request` to inject); from 0.144 a handshake without
   an `Authorization` header is rejected with `401` and one with the header connects, whatever the
-  token (0.165; `websockets`, `websockets-sansio` and `wsproto`).
+  token (0.165 on `websockets`, `websockets-sansio` and `wsproto`; 0.168 on `websockets`).
   Test an unauthenticated request per route
   ([testing](testing.md#what-to-test-through-the-client)).
 
@@ -183,7 +183,10 @@ app.add_middleware(
 
 - **`allow_origins=["*"]` together with `allow_credentials=True` is not rejected by anything.**
   Starlette reflects the request's `Origin` and adds `Access-Control-Allow-Credentials: true`, so
-  any site can make credentialed requests. List the origins.
+  any site can make credentialed requests. List the origins. Starlette 1.0 and later reflect it on
+  every response and add `Vary: Origin`; 0.52 did so only when the request carried a cookie and
+  answered `*` otherwise, so a probe without a cookie looked harmless there. Without credentials,
+  0.52 also reflected the origin of a request with a cookie; 1.x answers `*`.
 - `allow_methods` defaults to `["GET"]`: with only `allow_origins` set, a preflight for `POST`
   answers `400 Disallowed CORS method` and the browser reports a CORS error for every write that
   needs a preflight (JSON bodies, custom headers).
@@ -203,9 +206,14 @@ app.add_middleware(
 
 - `TrustedHostMiddleware(allowed_hosts=[...])` rejects other `Host` headers with `400`; the match
   ignores `X-Forwarded-Host`, and `*.example.com` does not match `example.com`. It is
-  case-insensitive from Starlette 1.9 (`EXAMPLE.com` against `example.com` answers `200` on 1.9
-  and 1.10) but case-sensitive on 1.7 and 1.8 (`400`). Test clients send `testserver` by default
+  case-insensitive from Starlette 1.9 (`EXAMPLE.com` against `example.com` answers `200` on 1.9,
+  1.10 and 1.11) but case-sensitive on 1.7 and 1.8 (`400`). Test clients send `testserver` by default
   ([testing](testing.md#choosing-a-client)).
+- A guard in pure ASGI middleware that compares `scope["path"]` misses a trailing newline: up to
+  Starlette 1.11.0 `GET /admin%0A` reaches the `/admin` route while `scope["path"]` is `"/admin\n"`,
+  so `scope["path"] == "/admin"` is false and the handler answers `200`. From 1.11.1 the route no
+  longer matches (`404`). `request.url.path` drops the newline and matched on both. Put the check
+  in a dependency of the route or router, not in a path comparison.
 - `docs_url=None` alone leaves `/redoc` and `/openapi.json` public; use `openapi_url=None`
   ([fastapi-basics](fastapi-basics.md#routing)). The default `422` body echoes request input,
   including sibling secret fields ([web-errors](web-errors.md#validation-errors)).
@@ -217,15 +225,15 @@ app.add_middleware(
   handler that never reads the body runs to completion, and its client still gets `413` when the
   declared length is too large (`200` for a chunked body). A route or router limit does not cover
   middleware that reads the body before routing: without an app limit a `BaseHTTPMiddleware`
-  calling `await request.body()` buffered 32 MiB before the route answered `413` (FastAPI 0.165,
-  uvicorn 0.55, h11 and httptools, asyncio and uvloop).
+  calling `await request.body()` buffered 32 MiB before the route answered `413` (FastAPI 0.165
+  with uvicorn 0.55 on asyncio and uvloop, 0.168 with 0.58 on uvloop; h11 and httptools).
 - Form parsing (`Form()`, `File()`, `UploadFile`) has its own limits, whatever `max_body_size`
   says: a text field over 1 MiB is a `400` (`Part exceeded maximum size of 1024KB.` in multipart;
   a urlencoded value of exactly 1 MiB already gets `Field exceeded ...`), and so are more than 1000
   fields or 1000 files. An uploaded file has no size limit (50 MiB accepted); only `max_body_size`
   bounds it (`413`). Change the form limits with `form_limits={"max_part_size": ...,
-  "max_fields": ..., "max_files": ...}` on `FastAPI()`, `APIRouter()` or a route (FastAPI 0.165,
-  h11 and httptools; 0.150 to 0.162 applied the same defaults and have no `form_limits`).
+  "max_fields": ..., "max_files": ...}` on `FastAPI()`, `APIRouter()` or a route (FastAPI 0.165
+  and 0.168, h11 and httptools; 0.150 to 0.162 applied the same defaults and have no `form_limits`).
 - Client addresses and scheme behind a proxy come from `X-Forwarded-*`; uvicorn trusts them only
   from `--forwarded-allow-ips` (default `127.0.0.1,::1`). With the wrong setting
   `request.client.host` is the proxy and `request.url.scheme` is `http`: `url_for` builds
@@ -244,7 +252,7 @@ app.add_middleware(
   below behind uvicorn `--forwarded-allow-ips '*'`, rotated left-most values shared one bucket. It
   is safe only when the app is reachable through those proxies alone: a direct caller writes the
   whole header. Read `getlist`: `headers.get` returns only the first line when the client sent its
-  own header and the proxy added a second one (Starlette 1.10).
+  own header and the proxy added a second one (Starlette 1.10 and 1.11).
 
 ```python
 from ipaddress import ip_address
@@ -469,6 +477,7 @@ async def fetch_public(url: str) -> httpx.Response:
 - Agent relies on `max_body_size` alone for a form that takes long text fields - any field over 1 MiB is a `400` from the form parser; raise `form_limits={"max_part_size": ...}`.
 - Agent relies on the form limits to bound uploads - files have no size limit there; set `max_body_size`.
 - Agent verifies JWTs with `python-jose` (as popular guides suggest) - `decode(..., audience="api")` accepts a token without `aud`, `decode()` without `algorithms=` succeeds, and a 5-byte HMAC key gets no warning (python-jose 3.5; PyJWT 2.15 raises `MissingRequiredClaimError`, raises `DecodeError`, and warns).
+- Agent guards a route by comparing `scope["path"]` in middleware - up to Starlette 1.11.0 `/admin%0A` passes the comparison and still reaches `/admin`; authorize in a route dependency.
 - Agent treats `Security(dep, scopes=[...])` as enforcement - the dependency must compare scopes itself.
 - Agent sets `allow_origins=["*"]` with credentials - any origin gets credentialed access.
 - Agent sets `allow_origins` only - `POST` preflights fail with `400`.

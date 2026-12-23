@@ -1,6 +1,6 @@
 # Tests and benchmarks
 
-Applies to Go 1.27.4 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
+Applies to Go 1.27.5 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
 ([tags and labels](versions-tools.md#reported-by-vocabulary)). The examples use only the standard
 library and `github.com/google/go-cmp`; in a codebase that uses testify, keep testify and apply the
 same rules about messages and helpers. A green `go test` can mean the test was cached, ran only
@@ -134,8 +134,8 @@ from deleting the call. The old `for i := 0; i < b.N; i++ { f() }` with an unuse
 0.31 ns/op for an inlined function (0.64 with a sink); 100 ms of setup without `b.ResetTimer()`
 ran on each of the framework's ~10 calls (once with `b.Loop`) and inflated ns/op by 12–58 %
 across runs. `b.Loop` adds about 1.5 ns/op over a sink-based `b.N` loop, so
-compare numbers only between benchmarks of the same style. Reported by: `gopls:bloop` (warning
-level); `go fix` does not rewrite it.
+compare numbers only between benchmarks of the same style. Reported by: `gopls:bloop` (a hint
+from v0.25, a warning in v0.24); `go fix` does not rewrite it.
 
 ## synctest
 
@@ -164,14 +164,15 @@ count as blocked in the bubble, so use in-memory pipes such as `net.Pipe` (docs)
 
 - **Goroutines whose fake sleeps end at the same instant wake in no fixed order.** Code under test
   sets a flag after `time.Sleep(time.Second)`; a test that also sleeps 1 s and then checks the flag
-  failed in 229–269 of 500 runs (`-count=500` on go1.27.4 and go1.26.11, `-race` on go1.27.4).
+  failed in 229–279 of 500 runs (`-count=500` on go1.27.4, 1.27.5, 1.26.11 and 1.26.12, also with
+  `-race`).
   `time.Sleep(d)` followed by `synctest.Wait()` `(toolchain ≥1.25)`, which returns once every other
   goroutine in the bubble is blocked, failed 0 of 500, and so did `synctest.Sleep(d)`
   `(toolchain ≥1.27)`, documented as exactly that pair. Reported by: none — test or review.
 - **Nothing reports `synctest.Sleep` in a module whose `go` line is 1.24–1.26.** stdversion exempts
   the whole `testing/synctest` package for go lines from 1.24 (source), so `go 1.24` and `go 1.26`
-  modules passed `go vet` and `go test` on go1.27.4, and the `go 1.26` one failed on go1.26.11 with
-  `undefined: synctest.Sleep`. At `go 1.21` and `go 1.23`, vet and `go test` on go1.27.4 reported
+  modules passed `go vet` and `go test` on go1.27.5, and the `go 1.26` one failed on go1.26.11 with
+  `undefined: synctest.Sleep`. At `go 1.21` and `go 1.23`, vet and `go test` on go1.27.5 reported
   `synctest.Sleep requires go1.27 or later`. Use `time.Sleep` plus `synctest.Wait()` until the `go`
   line is 1.27. Reported by: `vet+test` (stdversion) for go lines up to 1.23; for 1.24–1.26 only
   the `compiler` of a 1.26 toolchain.

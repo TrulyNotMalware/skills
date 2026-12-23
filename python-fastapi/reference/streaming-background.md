@@ -1,6 +1,6 @@
 # Streaming, SSE, WebSockets, and long-running work
 
-Applies to FastAPI 0.165, Starlette 1.10, uvicorn 0.55, sse-starlette 3.x. The common thread: once
+Applies to FastAPI 0.168, Starlette 1.11, uvicorn 0.58, sse-starlette 4.0. The common thread: once
 the response has started, the status code, the headers and the error handling are fixed, and
 whatever goes wrong afterwards is visible only in the server log.
 
@@ -14,7 +14,7 @@ Contents: [Choosing the shape](#choosing-the-shape) · [StreamingResponse](#stre
 |---|---|
 | Finishes well within client and proxy timeouts | plain response |
 | Produces output incrementally, client consumes as it arrives | returned `StreamingResponse` or a [generator endpoint](#generator-endpoints) (bytes), SSE (events) |
-| A sequence of typed records, each usable as it arrives | generator endpoint without `response_class` (and no `default_response_class`): JSON Lines, each item validated (FastAPI 0.165) |
+| A sequence of typed records, each usable as it arrives | generator endpoint without `response_class` (and no `default_response_class`): JSON Lines, each item validated (FastAPI 0.165 and 0.168) |
 | Long, may outlive the connection, must survive a disconnect or a restart | accept with `202` and a job id; run in a worker; expose status and a result endpoint; push progress over SSE or WebSocket if wanted |
 | Short side effect after the response (email, audit row) | `BackgroundTasks`, and only if losing it on a crash is acceptable |
 
@@ -71,6 +71,13 @@ async def export() -> StreamingResponse:
   writing into the void, and an endless one hangs the process (asyncio and uvloop alike;
   [asyncio-concurrency](asyncio-concurrency.md#cancellation)); behind `BaseHTTPMiddleware` the
   cancellation can also be missed. Generator endpoints differ (next section).
+- **The first `await` in a streaming generator's `finally` is cancelled when the client
+  disconnected.** The cancellation is raised again at every suspension, so with
+  `await pubsub.unsubscribe()` there the rest of the block never runs, and nothing is logged (10 of 10
+  disconnects each for a returned `StreamingResponse`, `fastapi.sse` and `sse-starlette` 3.7 and
+  4.0, asyncio and uvloop). Awaiting `asyncio.shield(...)` there is interrupted the same way. Put
+  the cleanup under `with anyio.CancelScope(shield=True):`, or in a `yield` dependency, whose exit
+  code could await and finished (10 of 10 each).
 - `GZipMiddleware` still streams (chunks arrive as produced), but it holds status and headers back
   until the first body chunk, and it never compresses `text/event-stream`.
 - `TestClient.get()` and `ASGITransport` buffer the whole stream; `TestClient.stream()` does not
@@ -78,13 +85,14 @@ async def export() -> StreamingResponse:
 
 ## Generator endpoints
 
-A handler that `yield`s instead of returning a response is streamed by FastAPI itself (FastAPI 0.165).
-Without `response_class` it sends **JSON Lines** (`application/jsonl`), validating each item against
-the item type of the return annotation (`-> AsyncIterable[Item]`). `response_class=EventSourceResponse`
-sends SSE ([below](#server-sent-events)), and a `StreamingResponse` subclass sends the yielded bytes.
-JSON Lines needs FastAPI's default response class: with a `default_response_class` on the app or the
-router (`JSONResponse` and `ORJSONResponse` alike), every generator endpoint without its own
-`response_class` answers `500` (`TypeError: ... async_generator ...` in the log).
+A handler that `yield`s instead of returning a response is streamed by FastAPI itself (FastAPI 0.165
+and 0.168). Without `response_class` it sends **JSON Lines** (`application/jsonl`), validating each
+item against the item type of the return annotation (`-> AsyncIterable[Item]`).
+`response_class=EventSourceResponse` sends SSE ([below](#server-sent-events)), and a
+`StreamingResponse` subclass sends the yielded bytes. JSON Lines needs FastAPI's default response
+class: with a `default_response_class` on the app or the router (`JSONResponse` and `ORJSONResponse`
+alike), every generator endpoint without its own `response_class` answers `500` (`TypeError: ...
+async_generator ...` in the log).
 
 ```python
 from collections.abc import AsyncIterator
@@ -169,18 +177,18 @@ async def events(request: Request) -> EventSourceResponse:
   window; the header, or `proxy_buffering off` on that location, delivered each event at once.
   nginx hides the header from the client by default (`proxy_pass_header` passes it). Not
   measured: `proxy_cache`, HTTP/2 to the client, ingress-nginx, other proxies.
-- FastAPI 0.165 also ships its own `fastapi.sse.EventSourceResponse` and `ServerSentEvent`, with no
-  extra dependency: declare `response_class=EventSourceResponse` and write the handler as an async
-  generator that yields `ServerSentEvent(event=..., data=...)`. It sends `Cache-Control: no-cache`
-  and `X-Accel-Buffering: no`, and a `: ping` comment after 15 s without an event. Differences
-  from `sse-starlette` (3.6 and 3.7): it has no `send_timeout` (passing one is a `TypeError`), so a client
-  that stops reading is not cut off; it does not end streams at shutdown (next point); and a
-  generator that never awaits does not hang the server, because FastAPI awaits between events
-  itself. Event ids and `Last-Event-ID` handling are your job with either. `ServerSentEvent(data=...)`
-  JSON-serializes every value except `None`, a `str` included (`data: "hello"` on the wire, so a
-  pre-serialized JSON string reaches the browser double-encoded); pass such strings as
-  `raw_data=`. `data=None` sends no `data:` line at all; send a JSON null as `raw_data="null"`.
-  `sse-starlette` sends a `str` `data` verbatim.
+- FastAPI (0.165 and 0.168) also ships its own `fastapi.sse.EventSourceResponse` and
+  `ServerSentEvent`, with no extra dependency: declare `response_class=EventSourceResponse` and
+  write the handler as an async generator that yields `ServerSentEvent(event=..., data=...)`. It
+  sends `Cache-Control: no-cache` and `X-Accel-Buffering: no`, and a `: ping` comment after 15 s
+  without an event. Differences from `sse-starlette` (3.6, 3.7 and 4.0): it has no `send_timeout`
+  (passing one is a `TypeError`), so a client that stops reading is not cut off; it does not end
+  streams at shutdown (next point); and a generator that never awaits does not hang the server,
+  because FastAPI awaits between events itself. Event ids and `Last-Event-ID` handling are your job
+  with either. `ServerSentEvent(data=...)` JSON-serializes every value except `None`, a `str`
+  included (`data: "hello"` on the wire, so a pre-serialized JSON string reaches the browser
+  double-encoded); pass such strings as `raw_data=`. `data=None` sends no `data:` line at all; send
+  a JSON null as `raw_data="null"`. `sse-starlette` sends a `str` `data` verbatim.
 - With `fastapi.sse`, the generator's `finally` runs promptly when a client that was keeping up
   disconnects while the generator waits on its own `await` (otherwise see
   [Generator endpoints](#generator-endpoints)). When the client goes away while the stream is
@@ -188,21 +196,30 @@ async def events(request: Request) -> EventSourceResponse:
   (`anyio.BrokenResourceError`) and the generator is not closed: its `finally` had not run 20 s
   later. Release anything that matters (subscriptions, locks) from a `yield` dependency rather
   than from the generator's `finally`.
-- **An open `fastapi.sse` or `StreamingResponse` stream blocks server shutdown** (uvicorn 0.54 and 0.55).
+- **An open `fastapi.sse` or `StreamingResponse` stream blocks server shutdown** (uvicorn 0.54, 0.55
+  and 0.58).
   After SIGTERM or Ctrl+C uvicorn logs `Waiting for connections to close` and waits until the
   client disconnects or the generator ends; the generator is not cancelled. Run with
   `--timeout-graceful-shutdown N`: the stream is then cancelled after N seconds. Without the flag
   the orchestrator ends the wait with SIGKILL. `sse-starlette` watches for the shutdown itself
-  and ends its streams at once. `fastapi run` (fastapi-cli 0.0.32 and 0.0.34) has no such flag:
-  with one `fastapi.sse` client connected it was still running 10 s after SIGTERM and stopped only
+  and ends its streams at once. `fastapi run` (fastapi-cli 0.0.32, 0.0.34 and 0.0.35) has no such
+  flag: with one `fastapi.sse` client connected it was still running 8 s after SIGTERM and stopped only
   when the client left. Serve streaming apps with `uvicorn` and the flag.
+- **`--timeout-lame-duck N` (uvicorn 0.57+) does not end open streams.** It keeps the server
+  accepting and answering for N seconds after the signal, and the shutdown above starts only then:
+  with a lame duck of 3 s and `--timeout-graceful-shutdown 1` a `fastapi.sse` or
+  `StreamingResponse` stream ended after 4.2 s, without the second flag not at all. Streams opened
+  during the lame duck are accepted and cut at the same moment; WebSockets stay open to its end and
+  close with 1012. `sse-starlette` 4.0 ends its streams at the signal, not after the lame duck, and
+  one opened during it got `200` and ended at once, so a client that reconnects to the same
+  process gets one short stream after another (uvicorn 0.58).
 - **Under SIGTERM, a stream cut off by `--timeout-graceful-shutdown` skips its cleanup.** uvicorn
-  cancels the request task, re-raises SIGTERM, and the process exits before the cleanup gets a
-  turn: for an open `fastapi.sse` stream neither the generator's `finally` nor the `yield`
-  dependency's exit code ran; for a returned `StreamingResponse` the `finally` ran and the
-  dependency's exit code did not (FastAPI 0.162 and 0.165, uvicorn 0.54 and 0.55, asyncio and
-  uvloop). Under SIGINT both ran. What must be released at a deploy (locks, leases, presence
-  entries) needs a TTL or a server-side timeout that expires when the process dies.
+  cancels the request task, re-raises SIGTERM, and the process exits before the cleanup gets a turn:
+  for an open `fastapi.sse` stream neither the generator's `finally` nor the `yield` dependency's
+  exit code ran; for a returned `StreamingResponse` the `finally` ran and the dependency's exit code
+  did not (FastAPI 0.162, 0.165 and 0.168, uvicorn 0.54, 0.55 and 0.58, asyncio and uvloop). Under
+  SIGINT both ran. What must be released at a deploy (locks, leases, presence entries) needs a TTL
+  or a server-side timeout that expires when the process dies.
 - An event stream has no end. Clients (`EventSource`) reconnect automatically and send
   `Last-Event-ID` (Chrome: about 3 s after the stream ends unless the server sent `retry:`, with
   the last id it received); `sse-starlette` and `fastapi.sse` pass the header through and do
@@ -218,8 +235,8 @@ async def events(request: Request) -> EventSourceResponse:
   own `await` in every iteration** (waiting for the next event does that naturally). A generator
   that yields in a loop without awaiting is never cancelled after the client disconnects, because
   `send` no longer suspends: an endless one then spins on the event loop forever and the whole
-  process stops answering requests (sse-starlette 3.6 and 3.7, asyncio and uvloop). `fastapi.sse` and other
-  generator endpoints do not hang this way.
+  process stops answering requests (sse-starlette 3.6, 3.7 and 4.0, asyncio and uvloop).
+  `fastapi.sse` and other generator endpoints do not hang this way.
 
 ## WebSockets
 
@@ -353,9 +370,10 @@ async def enqueue(job_id: str) -> None:
 - Agent hand-rolls SSE with `StreamingResponse` and no `X-Accel-Buffering: no` - behind an nginx that buffers (the default) and gzips `text/event-stream`, events arrive only when the stream ends, or not at all.
 - Agent gives SSE events no ids - reconnecting clients lose or repeat events.
 - Agent writes an endless generator that never awaits for `sse-starlette` or a returned `StreamingResponse` - after one client disconnects the loop spins and the service hangs.
-- Agent adds an SSE endpoint with `fastapi.sse` or `StreamingResponse` and leaves the uvicorn command unchanged, or serves it with `fastapi run` - with one client connected the server no longer stops on SIGTERM; run uvicorn with `--timeout-graceful-shutdown`.
+- Agent adds an SSE endpoint with `fastapi.sse` or `StreamingResponse` and leaves the uvicorn command unchanged, or serves it with `fastapi run` - with one client connected the server no longer stops on SIGTERM; run uvicorn with `--timeout-graceful-shutdown` (`--timeout-lame-duck` alone does not end the stream).
 - Agent writes a generator handler that yields bytes or text without `response_class` - FastAPI sends JSON Lines; the CSV arrives JSON-quoted and binary data is cut off, both with `200`; under a `default_response_class` on the app or router every such endpoint answers `500` instead.
 - Agent raises `HTTPException` in a generator endpoint before the first `yield` - the client gets `200` and an empty body; check in a dependency.
+- Agent awaits cleanup in a streaming generator's `finally` (`await pubsub.unsubscribe()`) - after a disconnect the first `await` is cancelled and the rest is skipped, unlogged; shield it with `anyio.CancelScope(shield=True)` or use a `yield` dependency.
 - Agent sets `response_class=StreamingResponse` on a generator endpoint - no `Content-Type`; use a subclass with `media_type`.
 - Agent releases resources in the `finally` of a generator endpoint - after a disconnect it can wait for the next garbage collection.
 - Agent puts cleanup after an `async for ... in websocket.iter_text()` loop - a send to a client that already left raises out of the loop; the cleanup never runs and the connection stays registered.

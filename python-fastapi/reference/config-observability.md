@@ -1,7 +1,7 @@
 # Logging, metrics, tracing, health
 
-Applies to uvicorn 0.55, structlog 26, prometheus-client 0.26, OpenTelemetry SDK 1.45 with
-`opentelemetry-instrumentation-fastapi` 0.66b3. Settings themselves are in
+Applies to uvicorn 0.58, structlog 26, prometheus-client 0.27, OpenTelemetry SDK 1.46 with
+`opentelemetry-instrumentation-fastapi` 0.67b2. Settings themselves are in
 [pydantic-models](pydantic-models.md#settings).
 
 Contents: [Logging](#logging) · [Metrics](#metrics) · [Tracing](#tracing) ·
@@ -93,7 +93,7 @@ def configure_logging() -> None:
   middleware, read it after `call_next`, with `scope.get("route")`; it stays absent for requests
   that match no route); inside a mounted app it is the inner path without the mount prefix
   (`scope["root_path"]`); and a prefix given to `include_router(router, prefix="/v1")` is **not**
-  part of it (FastAPI 0.165), so `/v1/items/1` and `/v2/items/2` are both recorded as
+  part of it (FastAPI 0.165 and 0.168), so `/v1/items/1` and `/v2/items/2` are both recorded as
   `/items/{item_id}`. A prefix declared on `APIRouter(prefix=...)` is included only for
   routes declared directly on that router; the prefix of a parent router that aggregates
   sub-routers with `include_router` is lost as well. Do not rely on `route.path` for versioned
@@ -129,14 +129,16 @@ def configure_logging() -> None:
   paths gave 2001 points, the overflow holding 500; a `/health` recorded afterwards had no point of
   its own). Delta temporality starts each collection empty. The limit is set per view
   (`View(instrument_name=..., aggregation_cardinality_limit=...)`) or per reader
-  (`cardinality_limits={Counter: ...}`); bound the labels first (opentelemetry-sdk 1.45.3).
+  (`cardinality_limits={Counter: ...}`); bound the labels first (opentelemetry-sdk 1.45.3 and
+  1.46.2).
 
 ## Tracing
 
-- **FastAPI traces natively** (0.142, 0.162 and 0.165). As soon as a real `TracerProvider` is set, the
-  application emits spans (`GET /path`, `fastapi.dependencies`, `fastapi.endpoint`,
-  `fastapi.serialization`) without any instrumentation package. With only
-  `OTEL_EXPORTER_OTLP_ENDPOINT` set, FastAPI creates a provider and a
+- **FastAPI traces natively** (0.142, 0.162, 0.165 and 0.168). As soon as a real `TracerProvider` is
+  set, the application emits spans (`GET /path`, `fastapi.dependencies`, `fastapi.endpoint`,
+  `fastapi.serialization`) without any instrumentation package. With
+  `OTEL_EXPORTER_OTLP_ENDPOINT` set and automatic set-up on (opt-in from 0.143, see the next point),
+  FastAPI creates a provider and a
   `BatchSpanProcessor(OTLPSpanExporter)` (and an OTLP metric reader, also when tracing is off) at
   lifespan startup, per worker, flushes it at lifespan shutdown and registers an `atexit` flush. It
   is configured through `FastAPI(telemetry={...})`, a dict with the keys `tracing`, `metrics`,
@@ -149,11 +151,11 @@ def configure_logging() -> None:
   already has, so a process whose provider is configured elsewhere exports every span twice while
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set; pass `auto_configure: False` there.
 - **From FastAPI 0.143 the automatic exporter set-up is opt-in.** `auto_configure` defaults to
-  `False` unless `FASTAPI_OTEL_AUTO_CONFIGURE=true` is set. With only `OTEL_EXPORTER_OTLP_ENDPOINT` set,
-  0.143.0 exported nothing and logged nothing, where 0.142.4 exported traces and metrics. With the
-  variable set to `true` (any case) it exported again; `1` exported nothing. Passing
-  `telemetry={"auto_configure": True}` enabled it without the variable. All of this held on
-  0.162.0 and 0.165.0. The double export of the previous point then also requires one of the two.
+  `False` unless `FASTAPI_OTEL_AUTO_CONFIGURE=true` is set. With only `OTEL_EXPORTER_OTLP_ENDPOINT`
+  set, 0.143.0 exported nothing and logged nothing, where 0.142.4 exported traces and metrics. With
+  the variable set to `true` (any case) it exported again; `1` exported nothing. Passing
+  `telemetry={"auto_configure": True}` enabled it without the variable. All of this held on 0.162.0,
+  0.165.0 and 0.168.4. The double export of the previous point then also requires one of the two.
 - `opentelemetry-instrumentation-fastapi` (`FastAPIInstrumentor.instrument_app`) is optional on
   0.142+; native tracing switches itself off when the contrib middleware is present. Where it is
   used, call it in the factory before the application handles its first event: called from
@@ -178,7 +180,7 @@ def configure_logging() -> None:
   or `OTEL_EXPORTER_OTLP_TIMEOUT=2` gave 2.0 s. The Python exporter reads that variable as
   **seconds**: with `2000`, the milliseconds of the OpenTelemetry specification, `shutdown()` took 30.0 s and
   `force_flush(timeout_millis=1000)` was still blocked after 60 s (opentelemetry-sdk and
-  exporter-otlp-proto-http 1.45.3). Set the exporter's timeout below the shutdown budget.
+  exporter-otlp-proto-http 1.45.3 and 1.46.2). Set the exporter's timeout below the shutdown budget.
 
 ## Health and readiness
 
@@ -189,6 +191,11 @@ def configure_logging() -> None:
   consider degraded rather than unready.
 - A `def` health handler waits in the threadpool queue behind slow requests; make it `async def`
   and dependency-free so it reflects the process, not the pool.
+- During `--timeout-lame-duck` (uvicorn 0.57+) `/readyz` keeps answering `200` until the listener
+  closes and connections are refused (3 s of lame duck, `--workers 2` alike). The application is not
+  told: its `lifespan` shutdown code runs afterwards. A load balancer that goes by the health check
+  alone keeps routing to the process, so the lame duck helps only where something else takes the
+  instance out of rotation.
 - A database error that escapes a health handler is a `500`, not a `503`, and it arrives when the
   driver gives up. Measured under uvicorn with a `SELECT 1` through the session dependency: closed
   port `500` at once, black-holed host `500` after 60 s (asyncpg's connect timeout, 0.31 and 0.32),
@@ -336,7 +343,7 @@ async def readyz(request: Request, response: Response) -> dict[str, str]:
 - Agent labels metrics with `request.url.path` - unbounded series.
 - Agent runs `--workers 2` with the default registry - metrics alternate between processes.
 - Agent alerts on a counter that no request has touched yet - the series does not exist.
-- Agent sets a tracer provider on FastAPI 0.165 and also adds `FastAPIInstrumentor` - native tracing turns itself off, so the `fastapi.dependencies`/`fastapi.endpoint`/`fastapi.serialization` spans disappear.
+- Agent sets a tracer provider on FastAPI 0.165 or 0.168 and also adds `FastAPIInstrumentor` - native tracing turns itself off, so the `fastapi.dependencies`/`fastapi.endpoint`/`fastapi.serialization` spans disappear.
 - Agent calls `instrument_app` inside `lifespan` - it does nothing, silently.
 - Agent instruments FastAPI without setting a tracer provider - no spans, no error.
 - Agent uses `SimpleSpanProcessor` in a service - an export per span on the request path.

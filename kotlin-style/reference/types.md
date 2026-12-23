@@ -1,7 +1,7 @@
 # Types, nullability and Java interop
 
 Applies to Kotlin 2.5.0 on JVM 21 (runtime results also on JVM 25). Each pitfall names what reports
-it: a compiler diagnostic, a detekt rule, or **nothing**. ktlint 1.8 reports none of them; it checks
+it: a compiler diagnostic, a detekt rule, or **nothing**. ktlint 1.8 and 2.0 report none of them; they check
 formatting. detekt rules marked "type resolution" fire only when detekt resolves types, which for
 Kotlin 2.5 code means detekt 2.0 with `--analysis-mode full`. detekt 1.23.8 runs without an error
 but cannot read Kotlin 2.5 metadata, so calls into the standard library stay unresolved and those

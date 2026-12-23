@@ -46,6 +46,10 @@ right but wrong together. This skill is the order of work that catches those bef
      the response body.)
    - Does it change delivery, retry or transaction semantics? Read
      [interactions](reference/interactions.md).
+   - Does it delete or rename a field? "Nothing reads it" is not enough: search for the places that
+     serialize the type (a stored payload, a message, a hash or idempotency key). If the field is
+     part of that output, the stored format changes: before the edit, check how the format is
+     versioned and what an older binary does with the new payload.
    - Does it bind the right parties? For an identity or account-linking flaw, list who controls each
      party (the requester, the browser that completes the flow, the account that consents) before
      accepting any binding, the reviewer's or your own. A binding between two parties the attacker
@@ -63,12 +67,23 @@ right but wrong together. This skill is the order of work that catches those bef
    a security decision, read the vendor's documentation for the method *and the token type* in use
    (a profile endpoint that returns an e-mail for user tokens promised nothing for bot tokens, and
    the scope it needed had to be requested together with another one).
+   A finding "version X has CVE Y" is decided the same way: by the version that is *resolved* (lock
+   file, dependency tree), by the condition in the advisory's text, and by its list of fixed versions.
+   A scanner that reports nothing refutes nothing, and it does not prove the fix either: advisories
+   published only by the vendor or in the project's repository were missing from OSV and the GitHub
+   advisory database for weeks. After the bump, print the resolved version again; a platform or BOM
+   can hold the old one.
 6. **Apply in small batches and re-check each batch.** Run an independent review lane and the
    execution checks on each batch's diff. Without a second lane, re-read the diff against each
-   finding after a break from it, and run the execution checks. Fixes interact with each other and
+   finding after a break from it, and run the execution checks. Where a stack skill exists, load
+   it for the independent review or for the re-read: comparing from memory is not enough (two such
+   lanes, run after the ordinary review, found 14 more items). If you are about to open a pull
+   request, do this first. Fixes interact with each other and
    with existing code, and a defect created by the remediation cannot be in the original review.
 7. **Prove the tests pin the fix.** Revert the fix (or restore the old condition) and watch the new
-   test fail; a test that passes either way pins nothing. Ask whether the test environment can see
+   test fail; a test that passes either way pins nothing. For a fix that narrows an
+   exception type or a range, or that chooses between two parties, also try the [wider or swapped
+   version](reference/evidence.md#pins-that-a-wrong-fix-survives). Ask whether the test environment can see
    the defect at all ([evidence](reference/evidence.md)). Besides fakes, add one run of the real
    component against a fake upstream (for example the real CLI against a fake model API). Run the
    revert loop in a copy of the tree, never in place, even when you work alone: a background build
@@ -107,6 +122,9 @@ for one configuration only. Scripted bulk edits need an anchor assertion per rep
 - Agent judges a finding from the review's quoted code - the quote is from another commit.
 - Agent writes a replacement snippet while fixing a finding and commits it unrun - it does not
   compile.
+- Agent closes a vulnerable-dependency finding because the scanner is silent, or because the declared
+  version went up - the advisory is not in the scanner's database, or a BOM still resolves the old
+  version.
 - Agent marks an item done because the suite is green - the test environment could not see the
   defect, or the new test passes with the fix reverted.
 - Agent hands a worker an inference listed as a measured fact - the worker copies it into code
@@ -118,6 +136,8 @@ for one configuration only. Scripted bulk edits need an anchor assertion per rep
 - Agent writes a sorting criterion into a rule from the examples that suggested it ("jobs that do X
   are split") - the criterion can fail on both sides (an item that meets it is not split, a split
   item does not meet it); look for a counterexample on each side first.
+- Agent deletes an unused field that the previous version requires when it decodes stored rows - rows
+  written after the change fail to decode after a rollback.
 - Agent reviews each fix alone - a fix meets an existing branch or another fix and produces a
   duplicate send or a lost event. See [interactions](reference/interactions.md).
 - Agent's new test sets up the mechanism it is meant to check (a deferral scope, a transaction, a

@@ -2,8 +2,9 @@
 
 Module boundaries, verification, and module events with Spring Modulith 2.2 on Boot 4.2 (2.2.0 on
 4.2.0; where 2.1 on Boot 4.1 behaves differently, both are named). Statements that name 2.2.0 were
-re-run there; not re-run on 2.2: the `@ApplicationModuleTest` bootstrap modes, jMolecules rules in
-`verify()`, and the resubmission and Kotlin-module notes of the registry. Use this only when the
+run on Boot 4.2.0; `verify()`, the registry states and both `completion` modes also on 4.2.1. Not
+re-run on 2.2: the `@ApplicationModuleTest` bootstrap modes, jMolecules rules in `verify()`, and the
+resubmission and Kotlin-module notes of the registry. Use this only when the
 project already uses Modulith or the task is to introduce it; do not add it as a side effect of
 another change.
 

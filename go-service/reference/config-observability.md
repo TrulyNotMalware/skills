@@ -1,9 +1,9 @@
 # Configuration and observability
 
-Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, caarlos0/env v11.4.2,
+Applies to the Go 1.27.5 toolchain with a go.mod `go` line of 1.26.0 or later, caarlos0/env v11.4.2,
 viper v1.21.0, prometheus/client_golang v1.25.0 and OpenTelemetry Go v1.48.0 (otelhttp v0.73.0),
-unless a rule carries a version tag. The env table, the slog bug, the default-handler deadlock and
-`NewMultiHandler` were re-run on go1.27.4 and go1.26.11, OpenTelemetry and the traceback-label
+unless a rule carries a version tag. The slog bug was re-run on go1.27.5 and go1.26.12, the env table,
+the default-handler deadlock and `NewMultiHandler` on go1.27.4 and go1.26.11, OpenTelemetry and the traceback-label
 rule on go1.27.4 (the shutdown table and the endpoint rules also on otel v1.47.0); viper, slog
 setup and Prometheus were last run on go1.27.3 (not re-run). Nothing here fails a request: a missing setting reads as zero,
 a corrupted log line is still written, a span with no provider goes nowhere. Measured on
@@ -125,7 +125,7 @@ func New(w io.Writer, cfg Config) (*slog.Logger, *slog.LevelVar, error) {
 				return slog.Attr{} // drop: safe for top-level built-in keys
 			}
 			if redact[strings.ToLower(a.Key)] {
-				// Replace, never drop: emptying a group corrupts the line (Go 1.22–1.27.4).
+				// Replace, never drop: emptying a group corrupts the line (Go 1.22–1.27.5).
 				return slog.String(a.Key, "[redacted]")
 			}
 			return a
@@ -160,15 +160,15 @@ ReplaceAttr returns `slog.Attr{}` for key `password` (and drops the top-level ti
 | toolchain | JSONHandler | TextHandler |
 |---|---|---|
 | go1.21.13 | `{"level":"INFO","msg":"login","req":{},"user":"ann"}` | `level=INFO msg=login user=ann` |
-| go1.22.12, 1.23.12, 1.24.13, 1.25.14, 1.26.10, 1.26.11, 1.27.3, 1.27.4 | `{"level":"INFO","msg":"login""user":"ann"}`: **invalid JSON** (no comma) | `level=INFO msg=login req.user=ann`: **moved into the group** |
+| go1.22.12, 1.23.12, 1.24.13, 1.25.14, 1.26.10–1.26.12, 1.27.3–1.27.5 | `{"level":"INFO","msg":"login""user":"ann"}`: **invalid JSON** (no comma) | `level=INFO msg=login req.user=ann`: **moved into the group** |
 
 - ReplaceAttr then sees `user` with `groups=["req"]`, so `len(groups) == 0` checks misfire.
   `slog.Group("g", slog.Attr{})` with nil options breaks the line the same way. A group keeping one
   member, an empty `slog.Group("req")` literal, or the emptied group as the last attribute stayed valid.
 - Cause (go1.27.3 `log/slog/handler.go` 504–524): the buffer is rolled back, the separator, key
   prefix and group list set when the group opened are not. golang/go#81970 was fixed on the development
-  branch on 2026-10-05 for Go 1.28; go1.27.4 and go1.26.11 still reproduce it, so no 1.27 or 1.26
-  backport has shipped. Gate: `(toolchain 1.22–1.27.4)`.
+  branch on 2026-10-05 for Go 1.28; go1.27.5 and go1.26.12 still reproduce it, so no 1.27 or 1.26
+  backport has shipped. Gate: `(toolchain 1.22–1.27.5)`.
 - **Redact by replacing the value**, as `New` does; dropping top-level built-in keys is safe. A test
   that runs `json.Valid` on every logged line catches it. Reported by: none — test or review.
 
@@ -407,7 +407,7 @@ func run(ctx context.Context, exp sdktrace.SpanExporter) error {
 - Agent tags a variable `env:"X,required"` - `X=""` passes; use `notEmpty`.
 - Agent nests two config structs without `envPrefix` - both read the same unprefixed variables.
 - Agent relies on viper `AutomaticEnv` for keys that are only in the struct - `Unmarshal` leaves them zero, no error.
-- Agent drops a sensitive attribute in ReplaceAttr with `slog.Attr{}` - on Go 1.22–1.27.4 a group that loses all its members makes JSONHandler write invalid JSON.
+- Agent drops a sensitive attribute in ReplaceAttr with `slog.Attr{}` - on Go 1.22–1.27.5 a group that loses all its members makes JSONHandler write invalid JSON.
 - Agent wraps `slog.Default().Handler()` and passes it to `slog.SetDefault` - the first log call deadlocks.
 - Agent calls `log.SetOutput` after `slog.SetDefault` - `log.Printf` lines leave the structured stream.
 - Agent writes a context handler that overrides only `Handle` - `logger.With(...)` and `WithGroup(...)` drop the request ID.

@@ -1,6 +1,6 @@
 # Naming, API shape, doc comments and packages
 
-Applies to Go 1.27.4 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
+Applies to Go 1.27.5 with a go.mod `go` line of 1.26 or later unless a rule carries a version tag
 ([tags and labels](versions-tools.md#reported-by-vocabulary)). Naming and API rules rarely break a
 build; they decide whether callers can use a package without reading its source, and whether a
 later change breaks them. Where the main style guides disagree, [SKILL.md](../SKILL.md#house-defaults)

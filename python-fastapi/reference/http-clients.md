@@ -1,8 +1,9 @@
 # Outbound HTTP with httpx
 
-Applies to httpx 0.29 (the project baseline; re-run on httpx 0.29.0 and `httpx2` 2.17.0, which
-behave the same in what is listed here unless noted). An `httpx.AsyncClient` is a connection pool with a lifecycle; most mistakes come from
-treating it like a function.
+Applies to httpx 0.29 (the project baseline; run on httpx 0.29.0 and `httpx2` 2.17.0, which behave
+the same in what is listed here unless noted; statements that name `httpx2` 2.18 on 2.18.1 too). An
+`httpx.AsyncClient` is a connection pool with a lifecycle; most mistakes come from treating it like
+a function.
 
 Contents: [One client per process, created in lifespan](#one-client-per-process-created-in-lifespan) ·
 [Timeouts](#timeouts) · [Errors](#errors) · [Retries](#retries) ·
@@ -39,7 +40,7 @@ HttpClient = Annotated[httpx.AsyncClient, Depends(get_http)]
 
 - A client per request (`async with httpx.AsyncClient() as c:` inside a handler) discards the
   connection pool every time: 50 sequential requests took 0.16-0.20 s with a client per call and
-  0.02 s with a shared client on localhost (httpx 0.29; `httpx2` 2.17: 0.05-0.08 s and
+  0.02-0.03 s with a shared client on localhost (httpx 0.29; `httpx2` 2.17 and 2.18: 0.05-0.08 s and
   0.01-0.03 s); against a TLS host the difference is a handshake per request.
 - The shared client also shares its **cookie jar**: a `Set-Cookie` from a call made for one user
   is sent on the next call made for another user. Per-request `cookies=` does not help (it is
@@ -92,8 +93,8 @@ async def whoami(session_cookie: str) -> httpx.Response:
   drips forever is never cut off. Bound the whole call with `async with asyncio.timeout(...)` when
   total latency matters.
 - **An outer deadline must not cancel requests that are queued for a pool slot** (httpx 0.28.1 and
-  0.29.0, httpcore 1.0.9, HTTP/1.1; `httpx2` 2.17 lost no slot in the same test, three runs per
-  loop). When `asyncio.timeout` or `asyncio.wait_for` cancels requests while
+  0.29.0, httpcore 1.0.9, HTTP/1.1; `httpx2` 2.17 and 2.18 lost no slot in the same test, three
+  runs per loop). When `asyncio.timeout` or `asyncio.wait_for` cancels requests while
   others wait in the pool queue, the pool can hand the freed slots to waiting requests that are
   being cancelled too. Those connection objects never start (the pool reports them as
   `CONNECTING`; no socket is involved) and are never removed. With `max_connections=10` and a
@@ -205,6 +206,15 @@ async def get_item(client: httpx.AsyncClient, item_id: int) -> httpx.Response:
   response. Enable it per client or per request when the API uses redirects. A followed
   `301`/`302`/`303` turns a `POST` into a `GET` without the body (the original `Content-Type`
   header is kept); `307`/`308` resend method and body.
+  When the redirect leaves the origin, `Authorization` is dropped (kept when the same host only moves
+  from `http` on port 80 to `https` on 443) but a credential in a custom
+  header (`X-Api-Key`) is sent to the new host (httpx 0.29, `httpx2` 2.17 and 2.18), and so is
+  `Proxy-Authorization` before `httpx2` 2.18.
+- `httpx2` 2.18 limits a line in `iter_lines()`/`aiter_lines()` to 1,048,576 characters. A longer one
+  (an SSE `data:` line or a JSON Lines record with a large payload) raises `DecodingError` and
+  closes the response; `httpx2` 2.17 and httpx 0.29 deliver it. `DecodingError` is not a
+  `TransportError`, so `is_retryable` above does not retry it. Raise the limit with
+  `aiter_lines(max_line_length=...)` (`None` removes it; a `TypeError` on the older versions).
 - `json=` sends `application/json`; `data=` with a dict sends a form body
   (`application/x-www-form-urlencoded`); `content=` sends bytes with **no** `Content-Type` unless
   `headers=` sets one; `data=` with bytes or a string does the same and only warns. A FastAPI
@@ -239,7 +249,7 @@ def proxy_download(http: httpx.AsyncClient) -> StreamingResponse:
 - `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (upper or lower case) are read from the environment when
   the client is **constructed** (`trust_env=True`), and requests to `localhost` and `127.0.0.1`
   go through the proxy too. `NO_PROXY=localhost` does not exempt `127.0.0.1` and vice versa, and
-  httpx 0.28 and 0.29 do not understand CIDR notation (`httpx2` 2.16 and 2.17 honour
+  httpx 0.28 and 0.29 do not understand CIDR notation (`httpx2` 2.16 to 2.18 honour
   `NO_PROXY=127.0.0.0/8`); `NO_PROXY=*` or `trust_env=False` exempts everything. A proxy
   variable set for the container silently routes internal calls through the proxy, and a dead
   proxy looks like a dead upstream.
@@ -275,6 +285,8 @@ def proxy_download(http: httpx.AsyncClient) -> StreamingResponse:
 - Agent retries httpx calls on `ConnectionError`/`TimeoutError`/`OSError` (as popular guides suggest) - httpx exceptions derive from none of them; nothing is retried.
 - Agent uses tenacity without `reraise=True`, or retries on `retry_if_result` - the caller receives `RetryError`, which `except httpx.HTTPError` and httpx exception handlers miss.
 - Agent expects a `302` to be followed - it is returned as the response; with `follow_redirects=True` a `POST` through `302` arrives as a `GET` without body.
+- Agent sends an API key in a custom header with `follow_redirects=True` - a redirect to another host receives the key; dropping applies to `Authorization`.
+- Agent moves an SSE or JSON Lines client to `httpx2` 2.18 and keeps `aiter_lines()` - the first line over 1,048,576 characters ends the stream with `DecodingError`; pass `max_line_length=`.
 - Agent sets `NO_PROXY=localhost` and calls `127.0.0.1` - proxied anyway.
 - Agent uses the bare `@respx.mock` decorator and registers a route the code never calls - the test passes; an unregistered request still fails.
 - Agent sends JSON with `content=` - no `Content-Type`, upstream `422`.

@@ -16,6 +16,7 @@ skills/
 ├── references/               # 웹에서 가져온 참고 저장소(clone). 읽기 전용, 수정·삭제 금지. git 미추적(README 에 목록)
 ├── claude/                   # 기타 참고 문서(복사본). git 미추적
 ├── scripts/check-skill.py    # 스킬 구조 검사 (링크·앵커·frontmatter·description 길이·표 열 수·안내표·stray .omc·비공개 문자열)
+├── scripts/check-cves.py     # 버전 기준(scripts/cve-targets.toml)을 OSV·저장소 권고·spring.io 공지와 대조 — 「버전 올릴 때」 2단계
 ├── scripts/private-terms.txt # check-skill.py 가 잡을 프로젝트·회사 이름. git 미추적
 ├── mods/<mod-name>/          # Claude Code mod(함수 훅 플러그인). SKILL.md 없음, check-skill.py 대상 아님. 개인 인프라 전제라 git 미추적 — 아래 「mods」
 └── <skill-name>/             # 스킬 하나 = 디렉터리 하나
@@ -23,7 +24,7 @@ skills/
     └── reference/*.md        # 주제별 상세. SKILL.md 의 안내표로만 로드된다
 ```
 
-- 현재 스킬: `go-style` (Go 1.27 / go.mod `go` 1.26 / staticcheck 2026.2 / golangci-lint 2.15 / gopls 0.24 — 오류·nil·자료형·동시성·테스트·이름, 함정마다 잡는 도구, 프레임워크 무관), `go-service` (Go 1.27 / go.mod `go` 1.26.0 / modernc SQLite 1.64 / pgx 5.13 / golang-jwt 5.4 / franz-go 1.22 / go-redis 9.24 / otel 1.48 — net/http 서버·클라이언트·수명주기, database/sql, 인증, 설정·관측, 로그 수집 데몬, 테스트. stdlib 우선), `kotlin-spring-boot` (Boot 4.2 / Kotlin 2.5 / Gradle KTS / Kotest+MockK, WebFlux·Spring Cloud Gateway 2026.0 참조 포함), `kotlin-style` (Kotlin 2.5 / ktlint 1.8 / detekt 1.23·2.0 alpha — null 안전·관용구·클래스·예외, 프레임워크 무관), `python-fastapi` (Python 3.15 / FastAPI 0.165 / Pydantic 2.14 / SQLAlchemy 2.1 async / pytest-asyncio 1.5 / uv 0.13, 쓰는 프로젝트에 한해 Alembic 1.20·tenacity 9.2·SQLModel 0.0.50), `python-style` (Python 3.15 / ruff 0.17 / mypy 2.4 / pytest 9.2, ty 1.1·pyright 1.1.414 대비 — 타입 어노테이션·관용구·컨벤션·테스트 함정, 프레임워크 무관), `review-remediation` (스택 무관 절차 — 리뷰 지적 반영 순서·증거 규칙·병렬 워커. 버전 표 없음, 규칙마다 위키의 사건 기록이 근거). 이 줄은 요약이고 기준은 각 `SKILL.md` 의 버전 표다.
+- 현재 스킬: `go-style` (Go 1.27 / go.mod `go` 1.26 / staticcheck 2026.2 / golangci-lint 2.16 / gopls 0.25 — 오류·nil·자료형·동시성·테스트·이름, 함정마다 잡는 도구, 프레임워크 무관), `go-service` (Go 1.27 / go.mod `go` 1.26.0 / modernc SQLite 1.64 / pgx 5.13 / golang-jwt 5.4 / franz-go 1.22 / go-redis 9.24 / otel 1.48 — net/http 서버·클라이언트·수명주기, database/sql, 인증, 설정·관측, 로그 수집 데몬, 테스트. stdlib 우선), `kotlin-spring-boot` (Boot 4.2 / Kotlin 2.5 / Gradle KTS / Kotest+MockK, WebFlux·Spring Cloud Gateway 2026.0 참조 포함), `kotlin-style` (Kotlin 2.5 / ktlint 2.0 / detekt 1.23·2.0 alpha — null 안전·관용구·클래스·예외, 프레임워크 무관), `python-fastapi` (Python 3.15 / FastAPI 0.168 / Pydantic 2.14 / SQLAlchemy 2.1 async / pytest-asyncio 1.5 / uv 0.14, 쓰는 프로젝트에 한해 Alembic 1.20·tenacity 9.2·SQLModel 0.0.51), `python-style` (Python 3.15 / ruff 0.17 / mypy 2.5 / pytest 9.2, ty 1.5·pyright 1.1.414 대비 — 타입 어노테이션·관용구·컨벤션·테스트 함정, 프레임워크 무관), `review-remediation` (스택 무관 절차 — 리뷰 지적 반영 순서·증거 규칙·병렬 워커. 버전 표 없음, 규칙마다 위키의 사건 기록이 근거). 이 줄은 요약이고 기준은 각 `SKILL.md` 의 버전 표다.
 - 이력 로그는 이 저장소에 두지 않는다. 위키 `~/workspace/llm_wiki/wiki/tech/skills-authoring.md` 에만 남긴다(위키 규칙은 그 저장소의 CLAUDE.md).
 
 ## 작성 규칙
@@ -56,7 +57,8 @@ skills/
 ## 검증 환경
 
 - scratch 경로는 세션 scratchpad 아래(`.../scratchpad/<name>verify`). `~/workspace` 의 다른 프로젝트를 수정하지 않는다.
-- Gradle wrapper 는 기존 scratch 프로젝트나 사용자 프로젝트에서 **복사**해 쓴다(원본 수정 금지). JDK 는 로컬 21(25 는 미설치일 수 있음 — 확인하고 쓴다).
+- Gradle wrapper 는 기존 scratch 프로젝트나 사용자 프로젝트에서 **복사**해 쓴다(원본 수정 금지). JDK 는 `~/.sdkman/candidates/java/`(21·25)에 있다.
+- **노트북의 JDK 와 Go 는 PATH 에 없다 (2026-12-23).** `which go`·`/usr/libexec/java_home` 이 못 찾아도 설치돼 있다: Go 는 `~/sdk/go1.26.1` 과 `~/go/pkg/mod/golang.org/toolchain@*`(1.23~1.27), JDK 는 `~/.sdkman`. 「설치돼 있지 않다」 고 적기 전에 이 경로를 본다.
 - **클래스패스 변형은 모듈을 분리**한다(예: Reactor 브리지 유무, 보안 스타터 유무). 한 클래스패스에 섞으면 다른 테스트의 결과가 바뀐다.
 - **JVM 전역 상태**(Reactor `Hooks`, Logback `LoggerContext`, `ContextRegistry`)를 건드리는 테스트는 JVM 을 분리해 돌린다(`forkEvery = 1` 또는 개별 실행). 같은 JVM 의 앞 테스트가 뒤 테스트를 오염시킨 사례가 있다.
 - **설정 조합마다 동작이 갈리는 주제(셧다운, 타임아웃, 전송 구현, 스레드 모델)는 처음부터 행렬로 측정하고 표로 쓴다.** "기다린다/안 기다린다" 같은 한 줄 요약이 가장 자주 틀렸다(2026-10-01: 셧다운 두 문장, read-timeout, watchdog). "모든 전송/모든 경우"는 측정한 범위로만 쓰고, 소스로만 본 칸은 "from source"·"not run" 으로 표시한다.
@@ -68,6 +70,8 @@ skills/
 - **사용량 한도를 같이 쓰는 검증 레인과 헤드리스 세션은 나눠 띄우고, 오래 도는 측정은 `caffeinate -i -s` 로 감싼다 (2026-10-15).** 2026-10-14 에 레인 4개와 헤드리스 세션 3개를 한꺼번에 띄우자 전부 같은 시각에 한도로 끊겼고(헤드리스 결과는 판정 불가), 노트북 잠자기가 다음 날 레인 하나를 76분 멈췄다. `-s` 는 AC 전원에서만 유효하므로(`man caffeinate`), 배터리 상태에서 뚜껑을 닫으면 그대로 잠든다. 2026-10-20 밤에는 이 때문에 헤드리스 세션 하나가 16시간 멈췄다. 또 Python `Popen.wait(timeout=…)` 는 macOS 에서 수면 시간을 세지 않으므로, 제한 시간은 `time.time()` 비교로 건다. 측정을 띄울 때 전원과 뚜껑 상태를 사용자에게 알린다. 레인이 결과를 파일로 바로 남겨 둔 것만 회수됐다 — 레인 브리프에 「결과는 진행하면서 파일에」 를 넣는다. **단 Agent 도구로 띄운 서브에이전트는 하네스가 보고서 파일 쓰기를 거부할 수 있다 (2026-10-21).** 거부 메시지는 "Subagents should return findings as text, not write report files" 였고, 작업용 사본·스크립트 쓰기는 허용됐다. 그러니 서브에이전트 레인은 결과를 반환 메시지로 짧게 받고, 호출한 세션이 받는 즉시 파일(또는 위키)에 옮긴다. 진행하면서 파일에 남기기는 헤드리스 세션(`claude -p`) 레인에만 기대한다.
 - **Opus 검증 레인은 한 번에 3개 이하로 띄우고, 레인은 하위 에이전트를 띄우지 않게 한다 (2026-12-03).** 전 스킬 버전 올림에서 레인 6개를 동시에 띄우자 약 40분 만에 5시간 한도를 다 써서 5개가 같은 시각에 끊겼다. 3개씩 재개한 뒤에도 긴 Kotlin 측정 레인 하나가 한 번 더 끊겼다. 끊긴 레인은 `SendMessage` 로 트랜스크립트째 이어지고, 원시 출력을 scratch 파일로 남겨 둔 덕에 측정을 다시 하지 않았다. 다만 재개된 레인이 전에 띄워 둔 하위 에이전트의 보고는 그 레인이 아니라 **메인 세션**으로 왔고, 레인은 "보고 대기" 로 멈췄다. 그때는 메인이 보고를 파일로 저장해 경로를 레인에 넘겨 깨웠다. 레인 브리프에 「하위 에이전트를 띄우지 말 것」 을 넣고, 잘린 보고는 「n번부터 다시」 로 받는다.
 - **레인의 마지막 보고는 4–5천 자 근처에서 잘린다 (2026-12-04).** 조사·초안 레인 여섯 개의 보고가 전부 중간에서 끊겼다. 레인에는 원장(`ledger.md`: 문장 위치·주장·프로브·명령·관측값)과 프로브를 `.omc/artifacts/<작업>/<레인>/` 에 쓰게 하고 마지막 메시지는 2,500자 안으로 받는다. 파일 쓰기가 거부되면 `SendMessage` 로 「70줄 이하씩 나눠 다시」 를 요청해 받는 즉시 파일로 옮긴다. 조사 레인이 「문서로 확인」 이라고 적은 주장은 초안 레인이 실행하면 자주 뒤집히므로(이번에 10건), 초안 브리프에 「조사 보고의 주장도 가설」 이라고 적는다.
+- **「업스트림에 이슈 없음」 은 닫힌 이슈까지 검색어를 바꿔 두 번 이상 찾은 뒤에만 적는다 (2026-12-23).** 레인이 없다고 적은 것이 「의도한 동작」 으로 닫힌 이슈로 이미 있었다. 저장소 권고는 `gh api --paginate` 로 받는다 — 첫 쪽만 보면 Netty 는 165건 중 30건뿐이다.
+- **문서를 스크립트로 줄바꿈하면 코드 블록이 HEAD 와 같은지 기계적으로 비교한다 (2026-12-23).** 자동 줄바꿈이 스니펫 두 곳을 깨뜨렸고 `check-skill.py` 는 통과했다.
 - **같은 현상을 두 레인이 재면 무엇을 셌는지 문장에 적는다 (2026-12-03).** go1.27 의 본문 drain 뒤 재사용을 go-style 레인은 클라이언트 `GotConnInfo.Reused` 로 셌고(29/30), go-service 레인은 서버가 받은 연결 수로 셌다(0–8 %). 둘 다 맞았다. Transport 가 drain 된 연결을 넘기면서 새 다이얼도 시작했기 때문이다. 오류 핸들러 호출도 오버라이드한 메서드 하나(`handleOne`)로 세지 말고 결과(복구 로그·커밋 오프셋)와 일반 예외 대조군으로 판정한다 — Kafka 비동기 리스너의 `Error` 가 다른 경로로 들어와서 처음에는 "호출 없음" 으로 잘못 보였다.
 - 버전·API 사실은 기억이 아니라 조회로: `~/.claude/skills/dependency-bump/scripts/latest-versions.sh`(Maven·Gradle 전용), 캐시된 jar(`~/.gradle/caches/modules-2/files-2.1`)의 `javap`, `META-INF/spring-configuration-metadata.json`. PyPI 는 `https://pypi.org/pypi/<pkg>/json`, 설치된 패키지의 소스와 `importlib.metadata`.
 
@@ -92,7 +96,7 @@ skills/
 - **서비스 동작은 실제 리스너와 원시 TCP 클라이언트로 행렬을 잰다**(2026-10-12 go-service). 같은 설정이라도 다음 요청을 보내는 시점(본문 drain 의 연결 재사용), 래퍼 체인 순서(`r.Pattern`·Flusher·Hijack), 본문을 EOF 까지 읽었는지(연결 끊김 감지)에 따라 결과가 갈렸다. 경쟁이 있는 칸은 한 번 측정값이 아니라 여러 번 돌린 범위로 쓴다 — 재검증에서 "항상 새 연결" 이 실은 0–36 % 재사용이었다.
 - **문서 코드 블록은 보이는 그대로 컴파일되는지 기계적으로 훑는다**(`.omc/artifacts/go-service-2026-10-12/sweepfile.py`: 파일의 블록을 한 패키지로 묶고 goimports). `// ...` 생략이 쓰이는 정의를 가리거나 문장만 있는 조각이 Codex 두 번·재검증 한 번에 연달아 나왔다.
 - 이 맥미니에서는 cgo 링크가 깨져 있다(CommandLineTools SDK 27.0 tbd). 빌드·테스트는 `CGO_ENABLED=0`, `go test -race` 는 그대로 돈다 — 초안 에이전트 셋이 "`-race` 는 cgo 필요" 라고 잘못 적었다.
-- **이 맥미니의 기본 Go 와 `~/.local/bin` 도구는 스킬 기준보다 낡았다 (2026-12-04).** 기본 `go` 는 1.27.1 이고 go-style 의 「Patch releases」 표에 적힌 vet·JSON·`go fix`·net/http 버그가 그대로 있다. 측정은 `GOTOOLCHAIN=go1.27.4` 로 고정한다. `~/.local/bin` 의 staticcheck 2026.2.1 은 go1.27.2 이상에서 export data 오류로 죽고, golangci-lint 는 2.14.0, gopls 는 0.23.0 이다. 기준 버전은 scratch 의 `GOBIN` 에 따로 설치해 쓰고, 「도구가 못 잡는다」 판정 전에 도구 버전을 출력해 확인한다.
+- **이 맥미니의 기본 Go 와 `~/.local/bin` 도구는 스킬 기준보다 낡았다 (2026-12-04).** 기본 `go` 는 1.27.1 이고 go-style 의 「Patch releases」 표에 적힌 vet·JSON·`go fix`·net/http 버그가 그대로 있다. 측정은 `GOTOOLCHAIN` 을 스킬 기준 툴체인(2026-12-23 부터 `go1.27.5`)으로 고정한다. `~/.local/bin` 의 staticcheck 2026.2.1 은 go1.27.2 이상에서 export data 오류로 죽고, golangci-lint 는 2.14.0, gopls 는 0.23.0 이다. 기준 버전은 scratch 의 `GOBIN` 에 따로 설치해 쓰고, 「도구가 못 잡는다」 판정 전에 도구 버전을 출력해 확인한다.
 
 ### 헤드리스 실전 검증 (트리거·라우팅)
 
@@ -114,10 +118,11 @@ skills/
 
 ## 버전 올릴 때
 
-1. `SKILL.md` 대상 버전 표 갱신(최신은 `latest-versions.sh` 로 조회).
-2. 스킬 디렉터리에서 버전 문자열을 grep 해 해당 문장만 재검증. 찾을 문자열은 각 `SKILL.md` 의 "Maintaining this skill" 절에 있다(Kotlin: `Boot 4`, `4.1`, `Framework 7`, `Hibernate 7`, `Jackson 3`, `Kotlin 2.`, `2.3.20`, `2.4`, `Spring Cloud 2025`, `Gateway Server WebFlux`, `Security 7.1` / Python: `FastAPI 0.`, `Starlette 1.`, `Pydantic 2.`, `SQLAlchemy 2.`, `Python 3.`, `httpx2`, `fastapi-cli`, `uv 0.`, `ty 0.`, `pyright 1.`, `typeshed` / Go: `go ≥`, `main go ≥`, `toolchain ≥`, `1.27`, `GODEBUG`, `SA`, `golangci`, `gopls`, `go fix` 등).
-3. 위키 `skills-authoring.md` 의 "검증으로 뒤집힌 주장" 표 항목은 버전 경계에 걸린 것이 많다 — 우선 재실행.
-4. 위키 이력에 한 줄.
+1. `SKILL.md` 대상 버전 표 갱신(최신은 `latest-versions.sh` 로 조회). **좌표·저장소가 옮겨졌는지도 본다 (2026-12-23)**: ktlint 2.0.0 은 `com.pinterest.ktlint` 가 아니라 `io.github.ktlint.core` 로 나왔고, 옛 좌표만 조회해 「변화 없음」 으로 잘못 적었다. GitHub 릴리스의 최신 태그와 대조한다.
+2. **고른 버전의 취약점 확인 (2026-12-23 사용자 요청: 버전을 고를 때 항상 CVE 를 확인한다).** `scripts/cve-targets.toml` 의 버전을 표와 맞추고 `python3 scripts/check-cves.py` 를 돌린다(약 20초, `gh` 로그인 필요). OSV, 각 저장소의 권고, spring.io 공지를 함께 대조한다. 종료 코드 0 없음 / 1 있음 / 2 출처를 못 읽음. **스캐너 0건을 근거로 쓰지 않는다**: 2026-12-23 에 OSV 와 GitHub 전역 DB 는 Spring 12-17 공지 24건과 Jackson·pgjdbc·Netty·SQLAlchemy·Starlette·Pydantic 의 저장소 권고를 하나도 몰랐다. Boot 4.2.1·Framework 7.1.1 의 릴리스 노트에도 CVE 언급이 없다. 걸리는 것은 고정 버전으로 기준을 올리고, 올릴 수 없으면(예: Boot BOM 이 관리하는 버전) 조건과 덮어쓰는 법을 스킬에 적는다. 스킬의 권고 문장은 옛 버전과 새 버전에서 재현한 뒤 조건·영향·수정 버전만 쓰고, 공격 입력은 쓰지 않는다. 업스트림에 보고되지 않은 결함은 스킬에 결함으로 적지 않고 사용자에게 알린다.
+3. 스킬 디렉터리에서 버전 문자열을 grep 해 해당 문장만 재검증. 찾을 문자열은 각 `SKILL.md` 의 "Maintaining this skill" 절에 있다(Kotlin: `Boot 4`, `4.1`, `Framework 7`, `Hibernate 7`, `Jackson 3`, `Kotlin 2.`, `2.3.20`, `2.4`, `Spring Cloud 2025`, `Gateway Server WebFlux`, `Security 7.1` / Python: `FastAPI 0.`, `Starlette 1.`, `Pydantic 2.`, `SQLAlchemy 2.`, `Python 3.`, `httpx2`, `fastapi-cli`, `uv 0.`, `ty 0.`, `pyright 1.`, `typeshed` / Go: `go ≥`, `main go ≥`, `toolchain ≥`, `1.27`, `GODEBUG`, `SA`, `golangci`, `gopls`, `go fix` 등).
+4. 위키 `skills-authoring.md` 의 "검증으로 뒤집힌 주장" 표 항목은 버전 경계에 걸린 것이 많다 — 우선 재실행.
+5. 위키 이력에 한 줄.
 
 ## 배포
 
@@ -127,7 +132,7 @@ ln -s ~/workspace/skills/<skill> ~/.claude/skills/<skill>   # 최초 1회
 
 심볼릭 링크라 이후 수정은 즉시 반영된다. 새 스킬을 만들면 링크를 만들고 스킬 목록에 뜨는지 확인한다.
 
-**claude.ai(모바일·웹·데스크톱 채팅)에서도 쓰려면 따로 올린다 (2026-10-14).** `~/.claude/skills/` 는 claude.ai 로 올라가지 않는다. 저장소 루트에서 `zip -r <skill>.zip <skill>`(폴더가 ZIP 루트, 폴더명 = frontmatter `name`, `.omc`·`.DS_Store` 제외)로 묶어 claude.ai Customize > Skills > Add > Upload skill 에 넣는다(여러 ZIP 동시 가능). 7개 모두 frontmatter 수정 없이 보안 스캔을 통과했다. 주의 — (1) Overview·목록의 description 은 500자에서 잘려 보이지만 저장은 전문이다(되돌아온 사본으로 확인). (2) 올린 스킬은 몇 분 안에 `~/.claude/skills/synced/<uuid>/<skill>/` 로 되돌아와 Claude Code 목록에 `anthropic-skills:<skill>` 로 한 번 더 뜬다 — 심볼릭 링크 원본과 중복. 끄려면 사용자 설정 `syncClaudeAiSkills: false`. 재업로드 뒤에도 약 10분 안에 새 버전으로 바뀌며, 되돌아온 `SKILL.md` 는 frontmatter 의 여러 줄 `description: >` 이 한 줄 따옴표 문자열로 다시 쓰인 것 말고는 저장소와 같다(2026-10-19 실측). (3) 스킬을 고쳐도 claude.ai 쪽은 자동 갱신되지 않으므로 ZIP 을 다시 올린다. 같은 이름을 올리면 "already exists" 와 Replace/Skip 이 뜨고, Replace 는 스킬마다 확인 모달(현재·새 파일 줄 수 표시)을 거쳐 **같은 스킬의 새 버전**(v2, 이전 버전은 이력에 보존)이 된다 — 별도 스킬이 생기지 않는다(2026-10-19, 7개 실측). 7개를 한 화면에 넣어도 Replace 확인은 하나씩이다. 실측 기록은 위키 `skills-authoring.md` 「claude.ai 업로드」.
+**claude.ai(모바일·웹·데스크톱 채팅)에서도 쓰려면 따로 올린다 (2026-10-14).** `~/.claude/skills/` 는 claude.ai 로 올라가지 않는다. 저장소 루트에서 `zip -r <skill>.zip <skill>`(폴더가 ZIP 루트, 폴더명 = frontmatter `name`, `.omc`·`.DS_Store` 제외)로 묶어 claude.ai Customize > Skills > Add > Upload skill 에 넣는다(여러 ZIP 동시 가능). 7개 모두 frontmatter 수정 없이 보안 스캔을 통과했다. 주의 — (1) Overview·목록의 description 은 500자에서 잘려 보이지만 저장은 전문이다(되돌아온 사본으로 확인). (2) 올린 스킬은 몇 분 안에 `~/.claude/plugins/synced/<uuid>/<skill>/skills/<skill>/` 로 되돌아와 Claude Code 목록에 `<skill>:<skill>` 로 한 번 더 뜬다 — 심볼릭 링크 원본과 중복(2026-12-23 확인. 10월에는 `~/.claude/skills/synced/`, `anthropic-skills:<skill>` 이었다). 끄려면 사용자 설정 `syncClaudeAiSkills: false`. 재업로드 뒤에도 약 10분 안에 새 버전으로 바뀌며, 되돌아온 `SKILL.md` 는 frontmatter 의 여러 줄 `description: >` 이 한 줄 따옴표 문자열로 다시 쓰인 것 말고는 저장소와 같다(2026-10-19 실측). (3) 스킬을 고쳐도 claude.ai 쪽은 자동 갱신되지 않으므로 ZIP 을 다시 올린다. 같은 이름을 올리면 "already exists" 와 Replace/Skip 이 뜨고, Replace 는 스킬마다 확인 모달(현재·새 파일 줄 수 표시)을 거쳐 **같은 스킬의 새 버전**(v2, 이전 버전은 이력에 보존)이 된다 — 별도 스킬이 생기지 않는다(2026-10-19, 7개 실측). 7개를 한 화면에 넣어도 Replace 확인은 하나씩이다. 실측 기록은 위키 `skills-authoring.md` 「claude.ai 업로드」.
 
 ## mods — Claude Code 함수 훅 플러그인 (2026-10-07)
 

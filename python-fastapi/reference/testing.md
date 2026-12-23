@@ -1,6 +1,6 @@
 # Testing FastAPI applications
 
-Applies to pytest 9.2, pytest-asyncio 1.5, httpx 0.29, FastAPI 0.165, SQLAlchemy 2.1. Follow the
+Applies to pytest 9.2, pytest-asyncio 1.5, httpx 0.29, FastAPI 0.168, SQLAlchemy 2.1. Follow the
 project's existing test style first (sync `TestClient` or async `AsyncClient`, fixture layout,
 markers). The rules below are about what each choice silently changes. Framework-free pitfalls
 (captured output, mocks and patch targets, which copy of the package is imported) are in
@@ -65,12 +65,15 @@ asyncio_default_test_loop_scope = "session"
 
 ## httpx and httpx2
 
-Starlette 1.10 builds `TestClient` on `httpx2` when it is installed and falls back to `httpx` with a
+Starlette 1.11 builds `TestClient` on `httpx2` when it is installed and falls back to `httpx` with a
 deprecation warning. FastAPI's `standard` extra installs only `httpx` up to 0.143 and `httpx` and
-`httpx2` both from 0.144 (0.165: httpx 0.29.0, httpx2 2.17.0), so a project on `fastapi[standard]`
-is in the next case by default. Observed behavior is the same for `httpx` 0.29 and `httpx2` 2.17
+`httpx2` both from 0.144 (0.168: httpx 0.29.0, httpx2 2.18.1), so a project on `fastapi[standard]`
+is in the next case by default. Observed behavior is the same for `httpx` 0.29 and `httpx2` 2.18
 in everything this file describes (redirects, lifespan, re-raised exceptions, 5 s default timeout,
-`ASGITransport`). This file uses `httpx`.
+`ASGITransport`) except one: from httpx2 2.18.0 `iter_lines()` and `aiter_lines()` raise
+`httpx2.DecodingError` on a line longer than 1,048,576 characters, also on a buffered `TestClient.get()`
+response; `httpx` has no limit. Pass `max_line_length=None` where a test streams longer JSON lines.
+This file uses `httpx`.
 
 When **both** packages are installed, `TestClient` uses `httpx2` without any message, while
 application and test code that does `import httpx` keeps using `httpx`. The two have separate class
@@ -79,7 +82,7 @@ package are not instances of the other's types. Check `pip list` for both before
 exception types or `isinstance` checks in tests. With only `httpx` installed, importing
 `fastapi.testclient` emits the deprecation warning, which fails the test run in projects that set
 `filterwarnings = error`. The warning is `starlette.exceptions.StarletteDeprecationWarning`, a
-`UserWarning` subclass rather than a `DeprecationWarning` (Starlette 1.10.0): `-W
+`UserWarning` subclass rather than a `DeprecationWarning` (Starlette 1.11.2): `-W
 error::DeprecationWarning` does not catch it, `-W error` does.
 
 ## Choosing a client
@@ -167,8 +170,10 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 
 - Pass `manager.app` to the transport. In the last two rows startup has run, so tests of handlers
   that read only `app.state` pass while handlers reading `request.state` fail.
+- A `scope="lifespan"` dependency (FastAPI 0.166) works only in the second row; the other three answer
+  `500` (`DependencyScopeError`).
 - Alternatively do not run the lifespan and override every dependency that reads lifespan state, as
-  in the database fixtures below.
+  in the database fixtures below. That does not work for a `scope="lifespan"` dependency: see the next section.
 
 ## Dependency overrides
 
@@ -181,6 +186,11 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
   test stays for all later tests. Build the application per test (`create_app()` in a fixture), or
   clear the overrides in fixture teardown, not at the end of the test body (a failing assertion
   skips it).
+- A `scope="lifespan"` dependency reads its override once, at startup (FastAPI 0.166 to 0.168.4). Set it
+  before `with TestClient(app)`: one set inside the block is ignored without a message and the test talks to
+  the real client, and clearing it there changes nothing either. Without a running lifespan the request
+  fails with `DependencyScopeError` although the override is set; run the lifespan, or override the
+  request-scoped dependency that consumes it. Its override cannot take request parameters.
 - An override may declare its own parameters (`Header`, `Query`, other dependencies); FastAPI
   resolves them like for any dependency.
 - Values cached outside FastAPI are not affected by overrides or `monkeypatch.setenv`: a settings
@@ -270,11 +280,10 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 - With pytest-xdist every worker runs the session-scoped `engine` fixture against the same
   database: concurrent `create_all` fails with `UniqueViolationError ... pg_type_typname_nsp_index`
   and the first worker to finish drops the tables the others still use (observed with `-n 4`: 15-22
-  of 24 passed and 6-9 errors over five runs, pytest-xdist 3.8; 24 passed serially). Give each worker its own schema or database (from
-  `PYTEST_XDIST_WORKER`), or create the schema once before the workers start. Do not count on
-  `@pytest.mark.xdist_group` with `--dist loadgroup` to keep such tests on one worker: pytest 9.2
-  with pytest-xdist 3.8 spreads them over all workers without a warning
-  (the testing reference of the python-style skill).
+  of 24 passed and 6-9 errors over five runs, pytest-xdist 3.8; 18 and 6 in all five with 3.9; 24 passed serially). Give each worker its own schema or database (from
+  `PYTEST_XDIST_WORKER`), or create the schema once before the workers start.
+  `@pytest.mark.xdist_group` with `--dist loadgroup` keeps such tests on one worker only from
+  pytest-xdist 3.9.0: with pytest 9.2, version 3.8 spreads the group over all workers without a warning.
 - `join_transaction_mode="create_savepoint"` is what makes this work; do not drop it. With the
   default mode a `rollback()` in the application (or its failed flush) ends the **outer**
   transaction: rows the test flushed earlier disappear, and later writes are really committed and
@@ -319,6 +328,14 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
   Use `assert_awaited_once_with(...)`.
 - Patch where a name is **looked up**, not where it is defined: a module doing
   `from app.clients import send` must be patched as `app.service.send`.
+- A patch that misses its target is silent while the real service answers: the test passes and has
+  called a staging API or the Redis on the developer's machine. In the test settings point every
+  external service that a test does not provide itself at a closed port, with the client's own
+  scheme: `http://127.0.0.1:1`, `redis://127.0.0.1:1/0`, `postgresql+asyncpg://t:t@127.0.0.1:1/t`. A
+  missed mock then fails within 0.05 s: `httpx.ConnectError`, `redis.exceptions.ConnectionError`,
+  `ConnectionRefusedError` from asyncpg (httpx 0.29, redis-py 8.2, asyncpg 0.32). An unroutable
+  address (`10.255.255.1`) waits for the connect timeout instead. Code that catches the error and
+  falls back still passes, so assert that the mock was awaited there.
 
 ## Gotchas
 
@@ -331,11 +348,13 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 - Agent mixes `TestClient` with async database fixtures - the application runs on another loop.
 - Agent moves a test from `TestClient` to `AsyncClient` - redirects are no longer followed, `307` appears.
 - Agent clears `dependency_overrides` at the end of the test body - skipped when an assertion fails; clear in a fixture.
+- Agent sets `dependency_overrides` inside `with TestClient(app)` for a `scope="lifespan"` dependency - ignored; the real object was created at startup.
 - Agent overrides a function that is not the one in `Depends(...)` - silently ignored.
+- Agent leaves real service URLs in the test settings - a patch on the wrong name still passes and calls the real service; use a closed port.
 - Agent sets an environment variable with `monkeypatch` after settings were cached - the old settings are used.
 - Agent asserts on a literal primary key - sequences survive the rollback.
 - Agent adds `-n auto` to a suite with a session-scoped schema fixture - workers collide on `create_all`/`drop_all`.
-- Agent serializes database tests with `xdist_group` and `--dist loadgroup` on pytest 9.2 with pytest-xdist 3.8 - the groups are ignored and the tests run on every worker at once.
+- Agent serializes database tests with `xdist_group` and `--dist loadgroup` on pytest 9.2 with pytest-xdist 3.8 - the groups are ignored and the tests run on every worker at once; needs pytest-xdist 3.9.
 - Agent tests an `exception_handler(Exception)` body through the default client - the exception is re-raised before the body can be asserted.
 - Agent tests an endless streaming endpoint through `client.get()` or `ASGITransport` - the client buffers the whole body and hangs; `TestClient.stream()` (Starlette 1.9) reads chunks and cancels the app on exit.
 - Agent overrides a dependency of a mounted sub-application on the main app - the real dependency runs.

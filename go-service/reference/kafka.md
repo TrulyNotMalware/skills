@@ -1,8 +1,10 @@
 # Kafka with franz-go
 
-Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later (franz-go declares
-it) and franz-go v1.22.4 (`kgo`; `kadm` v1.20.1) unless a rule carries a version tag. Measured against Kafka 4.3 (KRaft, 3 brokers, classic group protocol);
-rows marked "unreachable broker" ran with no broker. The client fails as duplicates, lost records
+Applies to the Go 1.27.5 toolchain with a go.mod `go` line of 1.26.0 or later (franz-go declares
+it) and franz-go v1.22.5 (`kgo`; `kadm` v1.20.1) unless a rule carries a version tag. Measured against
+Kafka 4.3 (KRaft, 3 brokers, classic group protocol) on v1.22.4: the offset, rebalance and shutdown
+results were not re-run on v1.22.5. Rows marked "unreachable broker" ran with no broker, on v1.22.5
+too except the shutdown ones; "(kfake)" means franz-go's in-process fake cluster, on v1.22.4 and v1.22.5. The client fails as duplicates, lost records
 and unenforced deadlines, none of which shows in a test that produces, consumes and closes against a
 healthy broker: test a crash, a shutdown in the middle of a poll, a second group member and a
 deadline shorter than the call.
@@ -84,13 +86,28 @@ each form its own client ([Producer contexts](#producer-contexts)). Defaults, re
   failed at once with `kgo.ErrMaxBuffered`. `PublishAsync`'s detached ctx never ends: in a request
   path that must not hang while the brokers are down, use `TryProduce`.
   `RecordDeliveryTimeout(3*time.Second)` ended the block after 3.0 s (the buffered records timed
-  out). Reported by: none — test or review.
+  out); the freed record's own 3 s started then. Reported by: none — test or review.
 - **With the defaults a record for a dead broker never completes**: unreachable broker, 15 s later
   the promise had not run and `BufferedProduceRecords()` was 1. `RecordDeliveryTimeout(3*time.Second)`
   failed it after 3 s with `records have timed out before they were able to be produced, last err:
   unable to dial: …` (`kgo.ErrRecordTimeout`; under 1 s is rejected: `record timeout 500ms is less than allowed 1s`). Once a request is on
   the wire an idempotent producer fails nothing until the broker answers (docs). Reported by: none
   — test or review.
+- **Up to v1.22.4 the first record's `Timestamp` started the `RecordDeliveryTimeout` clock of its
+  whole batch**: with a 3 s timeout on a healthy cluster, a record stamped one hour ago failed at once
+  with `kgo.ErrRecordTimeout` and took the fresh record behind it along; in the opposite order both
+  were written. v1.22.5 counts from buffering and wrote all of them (kfake, one partition). Reported
+  by: none — test or review.
+- **With the defaults a wrong SASL password was silent up to v1.22.4**: `Produce` and `PollFetches`
+  reported nothing in 14 s; v1.22.5 failed the record and returned the poll with
+  `SASL_AUTHENTICATION_FAILED` after 5.0 s (kfake). `RecordDeliveryTimeout(3*time.Second)` failed the
+  record after 3.0 s on both: `kgo.ErrRecordTimeout` with `last err: SASL_AUTHENTICATION_FAILED: …`.
+  The consumer below only logs such an error and polls on. `cl.Ping(ctx)` at start-up returned the
+  error in 1 ms on both.
+- **A missing topic takes seconds to report**: `ProduceSync` on a new client returned
+  `UNKNOWN_TOPIC_OR_PARTITION` after 3.3–4.0 s on v1.22.5 and 1.0 s on v1.22.4, so with a 2 s ctx
+  v1.22.5 gives only `context deadline exceeded`. With `kgo.UnknownTopicRetries(0)` (default 4) both
+  returned the topic error in 1 ms (kfake). Reported by: none — test or review.
 
 ## Producer contexts
 
@@ -98,6 +115,16 @@ each form its own client ([Producer contexts](#producer-contexts)). Defaults, re
   right after the call (an HTTP handler returning): all 200 failed with `context canceled`. The
   contextcheck linter is silent, since passing `r.Context()` is what it asks for. Detach with
   `context.WithoutCancel(ctx)` (keeps trace IDs). Reported by: none — test or review.
+- **Retrying the same `*kgo.Record` after its ctx ended kept the old ctx up to v1.22.4**: the second
+  `ProduceSync` with a live ctx failed with `context canceled` again. v1.22.5 replaces a ctx that came
+  from the `Produce` call, and the retry succeeded. A `Record.Context` you set yourself is kept on
+  both: the retry failed, with the live record behind it, when it led its batch, and was written
+  behind a live record (3 of 3 runs each, kfake). Build a new record per attempt. Reported by: none —
+  test or review.
+- **From v1.22.5 an already-canceled ctx fails the record before it is buffered**: `Produce`,
+  `TryProduce` and `ProduceSync` gave `context canceled` for a canceled argument (`Record.Context` is
+  not checked there). On v1.22.4 the same record behind a live one
+  was written (3 of 3 runs each, kfake). The next rule is about a ctx that ends after buffering.
 - **Only the first buffered record's ctx counts** ("Only the first record's context in a batch is
   considered", then "all buffered records for the relevant partition are failed", docs). Unreachable
   broker, records waiting for topic metadata:
@@ -197,7 +224,8 @@ of one of them and works 20 s on them; B joins at 2 s. Session 6 s, rebalance ti
 - **A poll returns your ctx and `Close` as fetch errors**: `PollFetches` with a 2 s ctx on an empty
   topic → no records, one error `context deadline exceeded` (topic `""`, partition -1); `Close` from
   another goroutine → `IsClientClosed()` true, `client closed`, and later polls return at once.
-  Check both before treating a fetch error as fatal. Reported by: none — test or review.
+  Check both before treating a fetch error as fatal. From v1.22.5 a configuration error arrives with
+  the same empty topic and -1: see [bad credentials](#producing). Reported by: none — test or review.
 
 ## A consumer that commits after processing
 
@@ -308,6 +336,9 @@ the client rejoined and the close's second revoke committed.
 - Agent passes `r.Context()` to franz-go `Produce` for a fire-and-forget record - the handler returns and the buffered record fails with `context canceled`.
 - Agent mixes request-ctx and detached records on one franz-go client - the leading record's ctx fails the records behind it, or `ProduceSync` blocks past its deadline.
 - Agent produces with a detached or background ctx in a request path - with the brokers down and the buffer full, the handler blocks forever.
+- Agent sets `Record.Timestamp` to the event's time and a `RecordDeliveryTimeout` - up to franz-go v1.22.4 a batch whose first record is older than the timeout fails without being sent.
+- Agent waits on `PollFetches` or a produce promise to learn of a wrong SASL password - up to franz-go v1.22.4 both stay pending with the default settings; `cl.Ping(ctx)` reports it at once.
+- Agent retries a `*kgo.Record` whose own `Context` field it set - the ended ctx stays on the record, and a retry that leads its batch fails it and the records behind it.
 - Agent leaves `RecordDeliveryTimeout` unset - a record for a dead broker waits forever and its promise never runs.
 - Agent passes the canceled signal ctx to `Flush` at shutdown - it returns `context canceled` at once and nothing is written.
 - Agent calls `Close` without `Flush`, passes a nil promise, or returns from `main` right after `Close` - buffered records fail with `ErrClientClosed`; `Close` does not wait for the promises, so nothing may log it.
@@ -320,5 +351,5 @@ the client rejoined and the close's second revoke committed.
 
 ## Official sources
 
-- [franz-go kgo v1.22.4](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kgo@v1.22.4) (`Produce`, `ProduceSync`, `BlockRebalanceOnPoll`, `DisableAutoCommit`, `ConsumeStartOffset`), its [CHANGELOG](https://github.com/twmb/franz-go/blob/v1.22.4/CHANGELOG.md), [kadm v1.20.1](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kadm@v1.20.1)
+- [franz-go kgo v1.22.5](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kgo@v1.22.5) (`Produce`, `ProduceSync`, `BlockRebalanceOnPoll`, `DisableAutoCommit`, `ConsumeStartOffset`), its [CHANGELOG](https://github.com/twmb/franz-go/blob/v1.22.5/CHANGELOG.md), [kadm v1.20.1](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kadm@v1.20.1)
 - [Kafka consumer configs](https://kafka.apache.org/documentation/#consumerconfigs) (`auto.offset.reset`, `session.timeout.ms`)

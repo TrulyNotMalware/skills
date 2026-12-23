@@ -1,9 +1,10 @@
 # Lifecycle and deployment
 
-Applies to the Go 1.27.3 toolchain with a go.mod `go` line of 1.26.0 or later and `golang.org/x/sync`
-v0.24.0 (errgroup unchanged in v0.25.0) unless a rule carries a version tag. The timeout, shutdown,
-panic and disconnect tables were not re-run on go1.27.4 or go1.26.11; the signal cause,
-`SSL_CERT_FILE`, `GOMEMLIMIT` and x/sync `go` line rules were. Server results were measured over HTTP/1.1 (plain TCP,
+Applies to the Go 1.27.5 toolchain with a go.mod `go` line of 1.26.0 or later and `golang.org/x/sync`
+v0.24.0 (errgroup unchanged in v0.25.0) unless a rule carries a version tag. The timeout and
+shutdown tables were re-run on go1.27.5 and go1.26.12 (same results; `Shutdown` called in process);
+the signal cause, `SSL_CERT_FILE`, `GOMEMLIMIT` and x/sync `go` line rules were last run on go1.27.4
+and go1.26.11, the panic and disconnect tables on go1.27.3. Server results were measured over HTTP/1.1 (plain TCP,
 loopback, darwin/arm64) with a real listener and a raw TCP or `net/http` client; HTTP/2 was not run,
 so do not carry the tables over to it. Lifecycle code runs only at start-up, during deploys and under
 slow or vanishing clients, so a server that drops responses on every rollout passes functional tests.

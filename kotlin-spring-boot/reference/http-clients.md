@@ -2,7 +2,7 @@
 
 Calling other services from Spring Boot 4.2 with `RestClient`, HTTP interface clients, or
 `WebClient`, in Kotlin. Module names, property names, and defaults below were re-read from the Boot
-4.2.0 jars; behavior marked 7.1.0 was run on Framework 7.1.0 with Boot 4.2.0.
+4.2.1 jars; behavior marked 7.1.0 was run on Framework 7.1.0 with Boot 4.2.0, 7.1.1 with Boot 4.2.1.
 
 Contents: [Choose the client](#choose-the-client) ·
 [Always start from the Boot-configured builder](#always-start-from-the-boot-configured-builder) ·
@@ -23,12 +23,12 @@ Contents: [Choose the client](#choose-the-client) ·
 
 `WebClient` buffers a response body in memory up to 256 KB by default (codec `maxInMemorySize`); a
 larger JSON document fails (through `retrieve()` as a `WebClientResponseException` whose cause is
-`DataBufferLimitException`; a 380 KB array on 4.2.0, measured). Raise it deliberately with
+`DataBufferLimitException`; a 380 KB array on 4.2.0 and 4.2.1, measured). Raise it deliberately with
 `spring.http.codecs.max-in-memory-size` (applies to the injected `WebClient.Builder`; `1MB` let the same
 response through) or on the builder's codecs, or stream the response, rather than removing the limit.
 
 Boot 4 split client support into these starters; `spring-boot-starter-webmvc` alone does not
-auto-configure `RestClient.Builder` (no such bean on 4.2.0, measured).
+auto-configure `RestClient.Builder` (no such bean on 4.2.0 and 4.2.1, measured).
 
 `RestTemplate` is deprecated for removal since Framework 7.1 (`@Deprecated(since = "7.1", forRemoval
 = true)` in the jar), and Boot 4.2 deprecated `RestTemplateBuilder`, its customizers and
@@ -70,8 +70,8 @@ spring:
   cuts off any response that takes longer to stream ([consuming streams](#consuming-streams-sse-ndjson-long-bodies)).
 
   `spring.http.client.*` (singular) is the deprecated Boot 3 prefix and is **silently ignored** in
-  4.1.1 and 4.2.0 (no binding, no warning; verified: a singular `read-timeout=1s` did not time out a
-  4 s stall). It is still listed in the 4.2.0 metadata as deprecated, so an IDE may complete it. Use
+  4.1.1, 4.2.0 and 4.2.1 (no binding, no warning; verified: a singular `read-timeout=1s` did not time out a
+  4 s stall). It is still listed in the 4.2.1 metadata as deprecated, so an IDE may complete it. Use
   `spring.http.clients.*`.
 - A client that needs different settings still starts from the injected builder. A new request factory
   does **not** inherit the configured timeouts or SSL; build it from the injected
@@ -80,7 +80,7 @@ spring:
 - **The transport depends on the classpath.** Boot picks the request factory in this order: Apache
   HttpClient → Jetty → Reactor Netty → JDK `HttpClient` → simple JDK. Adding `spring-boot-starter-webclient`
   (Reactor Netty) or an Apache dependency for something else silently changes the transport of every
-  `RestClient`, with different pooling, redirect, and timeout behavior (verified on 4.1.1 and 4.2.0:
+  `RestClient`, with different pooling, redirect, and timeout behavior (verified on 4.1.1, 4.2.0 and 4.2.1:
   webclient on the classpath → `ReactorClientHttpRequestFactory`; `httpclient5` →
   `HttpComponentsClientHttpRequestFactory`; neither → `JdkClientHttpRequestFactory`).
   Pin it with `spring.http.clients.imperative.factory` (`http-components`, `jetty`, `reactor`, `jdk`,
@@ -90,7 +90,7 @@ spring:
   goes out a second time after `Retry-After` or 1 s, for POST and PUT as well as GET, whenever the body
   is repeatable (JSON objects, `String`, `ByteArray` and no body all were; a streaming
   `body { out -> ... }` lambda was not). 500 and 502 were sent once, and the `jdk` and `simple`
-  transports never resent (Boot 4.2.0, httpclient5 5.6.5, hits counted on a local server). The wait
+  transports never resent (Boot 4.2.0 and 4.2.1, httpclient5 5.6.5, hits counted on a local server). The wait
   ignores the read timeout: `Retry-After: 6` with `read-timeout: 1s` blocked the caller 6 s. So a
   POST that saw a 503 may have run twice upstream, and a `@Retryable(maxRetries = 2)` on 503 sends 6
   requests, not 3. A test library can bring Apache in for tests only (`wiremock-spring-boot` 4.4.3
@@ -111,7 +111,7 @@ class ApacheClientConfig {
   the builder in `org.springframework.boot.http.client`.)
   `disableAutomaticRetries()` removes Apache's I/O retry too: a GET on a pooled connection that
   the server had closed failed with `NoHttpResponseException` instead of being resent (through
-  `RestClient` on Boot 4.2.0: `ResourceAccessException`; default client: 200 after one resend;
+  `RestClient` on Boot 4.2.0 and 4.2.1: `ResourceAccessException`; default client: 200 after one resend;
   httpclient5 5.6.5). To drop only the 429/503 resend, keep the retry executor and refuse
   status-code retries; with this bean a POST answered 503 was sent once and that GET was still
   resent:
@@ -164,7 +164,7 @@ val items: List<Item> = restClient.get().uri("/items").retrieve().body<List<Item
   `.onStatus({ it.is4xxClientError }) { _, response -> throw PartnerRejected(response.statusCode, response.body.readAllBytes().decodeToString()) }`
   or a `try`/`catch` around the call. The first matching `onStatus` handler wins and the default error
   handling is **skipped**. A handler that returns instead of throwing lets the error response through
-  as if it were a success. Measured on Framework 7.1.0 (`jdk` and `simple` transports) against a 404:
+  as if it were a success. Measured on Framework 7.1.0 and 7.1.1 (`jdk` and `simple` transports) against a 404:
   if the handler read the body (to log it), `.body<T>()` returned `null` with no exception; if it did
   not, the error body was parsed as `T` and failed with `RestClientException` ("Error while extracting
   response") or `UnknownContentTypeException`. With `RestClient.Builder.bufferContent { _, _ -> true }`
@@ -217,7 +217,7 @@ spring:
 - Declare return types honestly in Kotlin: `OrderDto?` if the remote can answer with an empty body.
   **A non-null return type does not protect you:** the interface proxy is a Java dynamic proxy, and
   with an empty body it returns `null` through the non-null `OrderDto` signature without any
-  exception (verified on Framework 7.0.9 and 7.1.0). The `null` then surfaces later as an NPE far from the call.
+  exception (verified on Framework 7.0.9, 7.1.0 and 7.1.1). The `null` then surfaces later as an NPE far from the call.
   Use nullable return types, or `ResponseEntity<OrderDto>` and check the body.
 - `suspend`/`Flow` methods need the group to use `WebClient`
   (`@ImportHttpServices(group = "orders", types = [...], clientType = HttpServiceGroup.ClientType.WEB_CLIENT)`).
@@ -262,9 +262,9 @@ class PricingGateway(private val pricingRestClient: RestClient) {
 
 ## Consuming streams (SSE, NDJSON, long bodies)
 
-- **What a read timeout bounds depends on the client** (observed on Framework 7.0.9; the `simple` and
-  `jdk` rows re-run on 7.1.0 with a 1 s timeout: `jdk` cut off a stream sending a byte every 300 ms
-  at about 1 s, `simple` read all of it in 3 s):
+- **What a read timeout bounds depends on the client** (observed on Framework 7.0.9; the `RestClient`
+  rows re-run on 7.1.0 and 7.1.1 with a 1 s timeout: `jdk` cut off a stream sending a byte every 300 ms
+  at about 1 s, `simple` and `http-components` read all of it in 3 s):
 
   | Client | The timeout bounds | Consequence |
   |---|---|---|
@@ -278,8 +278,10 @@ class PricingGateway(private val pricingRestClient: RestClient) {
   `InputStream` from another thread unblocks a blocked read on raw `HttpClient` (`ofInputStream()`) and
   on `RestClient` with the `jdk` transport: the read throws `IOException: closed`. On `simple` and
   `http-components`, closing the body or the response of a **stalled** stream from another thread
-  neither returned nor unblocked the reader (observed on Framework 7.0.9; `jdk` and `simple` re-run on
-  7.1.0 with the same result; `jetty` and `reactor` not run). `ClientHttpResponse.close()` reads the rest of the body before closing on the `simple`, `jdk`,
+  neither returned nor unblocked the reader (observed on Framework 7.0.9; all three re-run on
+  7.1.0 and 7.1.1 with the same result; `jetty` and `reactor` not run). On `jdk`, closing the response instead
+  of the body stream left the reader blocked too (7.1.0 and 7.1.1).
+  `ClientHttpResponse.close()` reads the rest of the body before closing on the `simple`, `jdk`,
   `http-components` and (from source) `reactor` transports, so a watchdog must close the body stream,
   never the response.
 - **Interrupting the reading thread also unblocks an `ofInputStream()` body, and it arrives as an
@@ -288,7 +290,7 @@ class PricingGateway(private val pricingRestClient: RestClient) {
   (JDK 21.0.13 and 25.0.5, platform and virtual threads; that the JDK closes the stream first is from
   the JDK 25 source). `RestClient` on the `jdk` transport, read with
   `retrieve().body(String::class.java)`, surfaced the same chain as
-  `RestClientException: Error while extracting response for type [...]` (Framework 7.1.0). Inside
+  `RestClientException: Error while extracting response for type [...]` (Framework 7.1.0 and 7.1.1). Inside
   `exchange { }`, the `IOException` from reading the body stream directly becomes a
   `ResourceAccessException`, the type retry policies usually treat as transient, while `bodyTo(...)`
   goes through the same conversion as `retrieve()` and throws `RestClientException`. On the `simple`
@@ -320,7 +322,7 @@ class PricingGateway(private val pricingRestClient: RestClient) {
   `spring-boot-starter-restclient-test`) with `MockRestServiceServer` tests a client bean against
   scripted responses. It binds to the Boot-configured `RestClient.Builder`, so clients built from
   static factories are **not** intercepted. Boot 4.2 deprecated only the `RestTemplate` side of this
-  support; a `RestClient.Builder` client was intercepted on 4.2.0 (measured).
+  support; a `RestClient.Builder` client was intercepted on 4.2.0 and 4.2.1 (measured).
 - For timeout and connection behavior, use a real local server (JDK `com.sun.net.httpserver.HttpServer`
   or WireMock) that delays or drops the response. `MockRestServiceServer` does not exercise the
   request factory or timeouts.

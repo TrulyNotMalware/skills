@@ -5,9 +5,9 @@ description: >
   go vet and a quick test, and are still wrong. Use when writing, reviewing, refactoring, or
   debugging any Go code (libraries, CLIs, services, tests): errors and wrapping, nil and typed nil,
   interfaces and embedding, slices, maps, strings and runes, numbers and conversions, time,
-  encoding/json, bufio, defer, panic and recover, goroutines, channels and select, context,
+  regexp, encoding/json, bufio, defer, panic and recover, goroutines, channels and select, context,
   timers, sync, atomics and errgroup, table tests, benchmarks, test caching and the race detector,
-  go.mod go lines and GODEBUG, and findings from go vet, staticcheck, golangci-lint, gopls or go
+  go.mod go lines, dependency CVEs and GODEBUG, and findings from go vet, staticcheck, golangci-lint, gopls or go
   fix. Also use when Go code "works but does the wrong thing" (a nil error that is not nil, two
   appends that overwrite each other, a JSON field that vanishes, a deferred Close whose error is
   lost, a seeded random that is random, a route that returns 404, a test that passes from the
@@ -26,17 +26,19 @@ reports each one. Read the matching reference before writing or reviewing code i
 Verified 2026-10-08 by running code on these versions; re-verified 2026-10-26 on go1.27.3/1.26.10,
 staticcheck 2026.2.2, golangci-lint v2.15.0, gopls v0.24.0; re-verified 2026-12-03 on
 go1.27.4/1.26.11 (darwin/arm64) with the same tools; the patch-release table verified 2026-12-04
-on go1.27.0/1.27.1/1.27.2/1.27.4 and go1.26.0/1.26.8/1.26.9/1.26.11, the removed GODEBUG settings
-and the synctest sleep rule on go1.27.4 and go1.26.11.
+on go1.27.0/1.27.1/1.27.2/1.27.4 and go1.26.0/1.26.8/1.26.9/1.26.11. Re-verified 2026-12-23 on
+go1.27.5/1.26.12, golangci-lint v2.16.0 and gopls v0.25.0: the gate matrices, the removed GODEBUG
+settings, `go fix`, the synctest rules, the linter findings, the regexp and DST rules, `govulncheck`, and the new patch-release rows (back
+to go1.23.12).
 
 | Component | Baseline | Notes |
 |---|---|---|
-| Go toolchain | 1.27.4 (supported line: 1.26.11) | Use at least 1.27.2 or 1.26.9: go1.27.0–1.27.1 have a vet, a JSON, a `go fix` and two net/http bugs, and 1.26 patches before 1.26.9 have the vet bug ([patch releases](reference/versions-tools.md#patch-releases)). Older toolchains were used only for the version matrices |
-| go.mod `go` line | 1.26 | Rules for other lines are tagged; `go mod init` writes the toolchain's own version (`go 1.27.4`) |
+| Go toolchain | 1.27.5 (supported line: 1.26.12) | Use at least these two: earlier patches miscompile a loop flag and can let an HTTP/2 proxy read https requests; go1.27.0–1.27.1 also have a vet, a JSON, a `go fix` and two net/http bugs, and 1.26 patches before 1.26.9 the vet bug ([patch releases](reference/versions-tools.md#patch-releases)). Older toolchains were used only for the version matrices |
+| go.mod `go` line | 1.26 | Rules for other lines are tagged; `go mod init` writes the toolchain's own version (`go 1.27.5`) |
 | staticcheck | 2026.2.2 (v0.8.2) | The CLI runs no QF checks; SA5011 no longer exists. 2026.2.1 fails on toolchains from 1.27.2 ("export data version 5 is greater than maximum supported version 4") |
-| golangci-lint | v2.15.0 | Config `version: "2"`; default output hides issues |
-| gopls | v0.24.0 | `gopls check` hides hints unless `-severity=hint` |
-| govulncheck | v1.10.0 | Runs on go1.27.4 and 1.26.11; findings not probed |
+| golangci-lint | v2.16.0 | Config `version: "2"`; default output hides issues |
+| gopls | v0.25.0 | `gopls check` hides hints unless `-severity=hint`; `b.Loop` is one from v0.25 |
+| govulncheck | v1.11.0 | Lists only what the code calls, from the Go vulnerability database ([choosing a version](#choosing-a-version)) |
 
 A change reaches a program through one of three gates; the version tags say which
 ([details and matrices](reference/versions-tools.md#the-three-gates)):
@@ -47,6 +49,24 @@ A change reaches a program through one of three gates; the version tags say whic
 
 The project's own go.mod wins. Read its `go`, `toolchain` and `godebug` lines (and `go.work`), the
 lint config, the CI scripts and the root `AGENTS.md`/`CLAUDE.md` first.
+
+### Choosing a version
+
+Before adding or raising a module or the toolchain, check the version you would get:
+
+- **`govulncheck -show verbose ./...` after `go get`.** Exit 3 means a call reaches a vulnerable
+  symbol. A vulnerable package you import without that call, or another package of its module, exits 0
+  under "No vulnerabilities found."; without the flag you see only a count. A module in go.mod that no
+  loaded package imports is not scanned at all, not even with `-scan module`.
+- **No finding is not proof.** An advisory published only in the project's repository is not in the
+  database: pgx v5.11.0 and franz-go v1.22.3 got no finding of their own although their repositories
+  list one. Read `gh api --paginate repos/<owner>/<repo>/security-advisories` for each direct dependency.
+- **A current release can require an indirect module with an advisory** (viper v1.21.0: x/text
+  v0.28.0). Raise that module itself: `go get golang.org/x/text@latest`.
+- **The standard library is the building toolchain's, whatever the `go` line says.** A `net/http`
+  program had findings on go1.27.4 and go1.26.11, none on go1.27.5 and go1.26.12. Check the CI and
+  image toolchain, or the result: `govulncheck -mode binary ./app` (stripped with `-ldflags="-s -w"`,
+  it lists every entry of every module, called or not).
 
 ## Workflow
 
@@ -63,8 +83,8 @@ lint config, the CI scripts and the root `AGENTS.md`/`CLAUDE.md` first.
      [baseline](reference/versions-tools.md#golangci-lint-baseline).
    - `go test -race -count=1 -shuffle=on ./...`: `-count=1` because cached results replay, `-race`
      because racy code passes plain `go test`.
-   - `govulncheck ./...` when dependencies change; `go fix -diff ./...` only as a reviewed cleanup
-     (it deletes `omitempty` from `time.Time` and struct fields instead of adding `omitzero`).
+   - `govulncheck -show verbose ./...` when dependencies change; `go fix -diff ./...` only as a
+     reviewed cleanup (it deletes `omitempty` from `time.Time` and struct fields instead of adding `omitzero`).
 4. For behaviour no tool reports ("none — test or review"), write a test with the edge value: an
    error path, an empty or nil input, a canceled context, a second call, another `TZ`.
 
@@ -163,6 +183,6 @@ says which tool, if any, reports each one.
 When bumping versions: update the table above, re-run the tool matrices in
 `reference/versions-tools.md` first (vet's analyzers, the `go test` subset, `go tool fix help`,
 golangci-lint defaults), then grep for `go ≥`, `main go ≥`, `toolchain ≥`, `1.27`, `1.28`,
-`GODEBUG`, `GOEXPERIMENT`, `SA`, `golangci`, `gopls`, `go fix` and `x/sync` and re-run each tagged
+`GODEBUG`, `GOEXPERIMENT`, `SA`, `golangci`, `gopls`, `govulncheck`, `go fix` and `x/sync` and re-run each tagged
 statement. When a new patch release fixes a silent bug, add it to the patch-release table with a
 run on both sides of the fix, and raise the minimum patch in the table above.

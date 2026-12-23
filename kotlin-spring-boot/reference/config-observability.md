@@ -4,7 +4,7 @@ Profiles and externalized configuration, Actuator health, Micrometer metrics and
 tracing, logs, and graceful shutdown on Boot 4.2. Typed property binding (`@ConfigurationProperties`, placeholders,
 secrets in `toString()`) is in [kotlin-spring-basics](kotlin-spring-basics.md#configuration-properties).
 Database migrations are out of scope here. Property names and defaults below were re-read from the
-Boot 4.2.0 configuration metadata. The shutdown timing observations (marked 4.1.1) were not re-run on
+Boot 4.2.1 configuration metadata. Shutdown timing observations marked only 4.1.1 were not re-run on
 4.2.
 
 Contents: [Configuration sources and profiles](#configuration-sources-and-profiles) ·
@@ -24,7 +24,7 @@ Contents: [Configuration sources and profiles](#configuration-sources-and-profil
 - Activate profiles from outside (`SPRING_PROFILES_ACTIVE=prod`). Setting `spring.profiles.active` inside
   `application-<profile>.yaml` fails startup (`InvalidConfigDataPropertyException`); inside an
   `on-profile` document of an imported file it is **not** rejected, which is worse. Measured on Boot
-  4.2.0: when `application.yaml` itself activated `imp`, an imported file's `on-profile: imp` document
+  4.2.0 and 4.2.1: when `application.yaml` itself activated `imp`, an imported file's `on-profile: imp` document
   with `spring.profiles.active: sneaky` silently replaced the active profiles with `[sneaky]`; with
   `imp` activated from the command line or a system property, the active profiles stayed `[imp]`.
 - Profile groups (`spring.profiles.group.prod: prod-db, prod-kafka`) must be declared in the base
@@ -59,9 +59,14 @@ management:
 - **Servlet stack: defining any `SecurityFilterChain` makes Boot's default actuator security back
   off** (on WebFlux the same applies to a `SecurityWebFilterChain`, not run). Without a custom
   chain, Boot permits `/actuator/health` and secures the rest; with one, the actuator paths fall
-  under your rules (for example `anyRequest().authenticated()` turns `/actuator/health` into 401 and
-  breaks probes; both measured on Boot 4.2.0). Secure `/actuator/**` explicitly and permit the probe
-  paths the platform calls.
+  under your rules (for example `anyRequest().authenticated()` breaks a probe of
+  `/actuator/health`: 401 with HTTP Basic, a 302 to the login page with form login, 403 when the chain
+  configures no authentication mechanism; measured on Boot 4.2.0 and 4.2.1). Secure `/actuator/**`
+  explicitly and permit the probe paths the platform calls.
+- **`when-authorized` without `roles` accepts any logged-in user**, for `show-details` and `show-values`. On WebFlux
+  with Boot 4.2.0 it also accepted anonymous callers when your own `SecurityWebFilterChain` enabled
+  `anonymous { }` and permitted the endpoint: they saw health details and env values (CVE-2026-59463, fixed in 4.2.1). Set
+  `management.endpoint.<id>.roles`; with it 4.2.0 hid them too.
 - A separate management port (`management.server.port`) is network separation only if the network
   enforces it; it adds no authentication by itself.
 - **Liveness vs readiness:** liveness answers "should this process be restarted?", readiness answers
@@ -85,7 +90,7 @@ management:
   `spring-boot-health`) join the default `health` group. Assign them to a probe group deliberately
   (`management.endpoint.health.group.readiness.include=readinessState,db`).
 - Groups have their own `show-details`/`show-components` settings; the global ones are not inherited
-  by the liveness/readiness groups. On Boot 4.2.0, setting them on the `readiness` or `liveness` group
+  by the liveness/readiness groups. On Boot 4.2.0 and 4.2.1, setting them on the `readiness` or `liveness` group
   keeps its default member (`readinessState`/`livenessState`) (measured). The 4.2 release notes say
   that before 4.2 any property other than `include`/`exclude` on those groups dropped their default
   members (not run on 4.1): after setting one on 4.1, check the group's components.
@@ -94,8 +99,23 @@ management:
   10s) only **logs** slow indicators; it does not time them out. `management.endpoint.health.cache.time-to-live`
   caches the top-level `/actuator/health` operation, but not the probe-group paths
   (`/health/liveness`, `/health/readiness`): with a 30 s TTL, two top-level requests ran an indicator
-  once and two `/readiness` requests ran it twice more (4.2.0, measured). Cache expensive results
+  once and two `/readiness` requests ran it twice more (4.2.0 and 4.2.1, measured). Cache expensive results
   inside the indicator if needed.
+
+### Custom endpoint operations
+
+Parameters of `@ReadOperation` and `@DeleteOperation` methods do not follow the controller rules (run
+over HTTP on MVC and WebFlux, Boot 4.2.0 and 4.2.1):
+
+- **Only a nullable type makes a query parameter optional; a Kotlin default argument is ignored.**
+  Without a value `q: String = "all"` answers 400 and `q: String? = "all"` receives `null`. Declare
+  `String?` and apply the default in the body.
+- **`@Selector(match = Selector.Match.ALL_REMAINING)` after another `@Selector` contains that segment
+  too.** `/actuator/items/ip/10.0.0.1` with `type` and the remaining `value` gave `value = ["ip", "10.0.0.1"]`.
+  Take the whole path in one `ALL_REMAINING` parameter, check the number of segments, then split off the
+  first: that form also matches `/actuator/items` with an empty array, where the two-parameter form answers 404.
+- An unencoded `+` in a query value arrives as a space (base64 keys, for example); callers send `%2B`.
+- A test that calls the method directly passes in all three cases. Test the endpoint over HTTP.
 
 ## Metrics (Micrometer)
 
@@ -127,12 +147,16 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
   meters that need them, bound them (`minimum-expected-value`/`maximum-expected-value`, or explicit
   `slo` buckets), and do not configure both for the same meter (the Prometheus registry cannot publish
   both under one name).
+- **`SimpleMeterRegistry` publishes no percentile-histogram buckets.** With `publishPercentileHistogram()`
+  its snapshot had none (Micrometer 1.18.0 and 1.18.1; explicit `serviceLevelObjectives` buckets were there), so a test
+  of bucket bounds against it proves nothing. Record on `PrometheusMeterRegistry(PrometheusConfig.DEFAULT)`
+  (`io.micrometer.prometheusmetrics`) and assert the `le` values in `scrape()`.
 - Name meters with dots (`outbox.sent`); the registry converts to the backend's convention
   (`outbox_sent_total` in Prometheus).
 - **(Boot 4.2) Active-request meters are gone by default.** The auto-configured observation handler
   no longer creates a `LongTaskTimer` per active observation, so `http.server.requests.active` (and,
   per the release notes, every other observation's `.active` meter) disappears on upgrade without an
-  error. Measured on 4.2.0: only
+  error. Measured on 4.2.0 and 4.2.1: only
   `http.server.requests` was registered; with
   `management.metrics.observations.include-active-long-task-timer=true` the `.active` meter was back.
   Check dashboards and alerts that read `*_active_*` series.
@@ -145,22 +169,22 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
   below), and `RestClient`/`WebClient` **built from the Boot-configured builders** that you inject
   (`RestClient.Builder` from `spring-boot-starter-restclient`, `WebClient.Builder`). A client created
   with `RestClient.create()` has no observation registry: no `http.client.requests` metric and no
-  `traceparent` header to the next service (verified on 4.1.1 and 4.2.0).
+  `traceparent` header to the next service (verified on 4.1.1, 4.2.0 and 4.2.1).
 - JDBC is **not** observed automatically (neither `JdbcClient` nor JPA queries); add datasource
   instrumentation (for example Datasource Micrometer) if you need query spans.
 - Instrument your own boundaries with `Observation.createNotStarted(...).observe { }` or `@Observed`.
 - Tracing in Boot 4: `spring-boot-starter-opentelemetry` (Micrometer Tracing with the OpenTelemetry
   bridge). Export endpoint: `management.opentelemetry.tracing.export.otlp.endpoint`. Boot 3's
   `management.otlp.tracing.endpoint` still appears in the metadata as deprecated (error level) but
-  binds to nothing: setting it neither fails startup nor creates a span exporter (4.2.0, measured).
+  binds to nothing: setting it neither fails startup nor creates a span exporter (4.2.0 and 4.2.1, measured).
 - OTLP **metrics** are separate from OTLP traces: they need `micrometer-registry-otlp` and
   `management.otlp.metrics.export.url` (for example `http://collector:4318/v1/metrics`). Setting the
   tracing endpoint does not move the metrics: with only it set, the metrics registry still pushed to
-  its default `http://localhost:4318/v1/metrics` (4.2.0, measured).
+  its default `http://localhost:4318/v1/metrics` (4.2.0 and 4.2.1, measured).
 - **(Boot 4.2)** `management.opentelemetry.otlp.endpoint` is a shared base for both. With
   `http://collector:4318`, the span exporter used `http://collector:4318/v1/traces` and the metrics
   registry `http://collector:4318/v1/metrics` (measured). A signal-specific property wins when it is set
-  (from the release notes). Prefer the shared key in new configuration, and when you add it, remove the
+  (measured for both signals). Prefer the shared key in new configuration, and when you add it, remove the
   per-signal keys that would otherwise keep pointing elsewhere.
 - **Sampling defaults to 10%** (`management.tracing.sampling.probability=0.1`). In development or low
   traffic, set it to `1.0` or traces "randomly" go missing.
@@ -208,7 +232,7 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
   highest to lowest, each up to the phase timeout. Kafka listener containers (`Integer.MAX_VALUE - 100`)
   stop before the web server drain (`Integer.MAX_VALUE - 1024`), where the server stops taking new requests
   and waits for active ones; the scheduler and `@Async` executors (`Integer.MAX_VALUE / 2`) stop after it
-  (phase values read from the Boot 4.2.0, Framework 7.1.0 and spring-kafka 4.2.0 jars).
+  (phase values read from the running context on Boot 4.2.1 and from the spring-kafka 4.2.1 jar).
 - **Add the waits up against the platform's grace period.** Kubernetes kills the container after
   `terminationGracePeriodSeconds` (default 30 s). The `preStop` delay, the web drain, later lifecycle
   phases, and executor waits (`spring.task.execution.shutdown.await-termination-period`,
@@ -218,7 +242,7 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
   shutdown (`preStop` hook, then SIGTERM), so requests can still arrive after shutdown starts. A short
   `preStop` sleep lets routing catch up before the server stops accepting (Boot's deployment docs
   suggest it).
-- **Running `@Scheduled` jobs** (observed on Boot 4.1.1): a running job is waited for in the scheduler's
+- **Running `@Scheduled` jobs** (observed on Boot 4.1.1 and 4.2.1): a running job is waited for in the scheduler's
   lifecycle phase, up to `timeout-per-shutdown-phase`; a job still running is interrupted at destroy time,
   after the remaining phases. That holds for the platform
   `ThreadPoolTaskScheduler` and for `fixedDelay` jobs on virtual threads. On virtual threads, `fixedRate`
@@ -235,7 +259,7 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
   `waitForTasksToCompleteOnShutdown` (or `acceptTasksAfterContextClose`) skips its phase wait and waits at
   destroy time, after every phase, only for its await-termination period; without a period it does not wait.
 - **The phase timeout bounds `stop(Runnable)` callbacks, not a blocking `stop()`** (spring-kafka 4.1.1, from
-  source; the 4.2.0 bytecode has the same phase and still no `stop(Runnable)`). `DefaultKafkaProducerFactory`
+  source; the 4.2.1 bytecode still has no `stop(Runnable)`). `DefaultKafkaProducerFactory`
   is a `SmartLifecycle` in phase `Integer.MIN_VALUE` without a `stop(Runnable)` override; its `stop()` closes every producer it holds synchronously, one after another, each
   waiting up to `physicalCloseTimeout` (30 s by default) for unsent records. A factory that is not a bean is
   closed only if its owner calls `destroy()` or `reset()`, at destroy time with the same wait. Set the timeout
@@ -271,6 +295,10 @@ class OutboxMetrics(registry: MeterRegistry, private val outbox: OutboxRepositor
 - Agent sets shutdown timeouts (phase, executor await, `preStop`) one by one - add them up against the pod's grace period, or the pod is killed mid-drain.
 - Agent adds up only the timeouts it configured - the Kafka containers, the web drain and a scheduler with a running job are three default phases that can each wait the full phase timeout, and each producer a `DefaultKafkaProducerFactory` holds closes synchronously for up to `physicalCloseTimeout`, outside the phase timeout.
 - Agent sets `spring.task.*.shutdown.await-termination=true` without a period - on platform threads shutdown then stops waiting for running work at all.
+- Agent gives an actuator operation parameter a Kotlin default argument - it is ignored: a non-null type answers 400, a nullable one arrives as `null`.
+- Agent combines `@Selector type` with an `ALL_REMAINING` selector - the array starts with `type` again; take the whole path in one parameter and check that it is not empty.
+- Agent tests histogram buckets on `SimpleMeterRegistry` - it has none for a percentile histogram; use `PrometheusMeterRegistry`.
+- Agent sets `show-details: when-authorized` without `roles` - every logged-in user sees the details.
 
 ## Official sources
 

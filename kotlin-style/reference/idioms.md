@@ -1,7 +1,7 @@
 # Idioms and silent pitfalls
 
 Applies to Kotlin 2.5.0 on JVM 21 (runtime results also on JVM 25). Each pitfall names what
-reports it: a compiler diagnostic, a detekt rule, or **nothing**; ktlint 1.8 reports none of them.
+reports it: a compiler diagnostic, a detekt rule, or **nothing**; ktlint 1.8 and 2.0 report none of them.
 detekt notes follow [types](types.md): "type resolution" means detekt 2.0 with
 `--analysis-mode full`, and "opt-in" means inactive in the default configuration. The ones marked
 **nothing** need review and tests.
@@ -174,7 +174,7 @@ effect is wanted.
   which breaks `val (a, b) = pair` (`UNRESOLVED_REFERENCE`). Prefer property access (`point.x`) or
   the name-based form for classes with several properties of one type; keep positional
   destructuring for `Pair`, `Map.Entry` and short lambdas, where position is the meaning. ktlint
-  1.8 cannot parse the two new forms ([tooling](classes-errors.md#tooling)).
+  1.8 cannot parse the two new forms, ktlint 2.0 can ([tooling](classes-errors.md#tooling)).
 
 ## Numbers
 

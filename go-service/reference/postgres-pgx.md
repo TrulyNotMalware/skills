@@ -1,7 +1,7 @@
 # PostgreSQL with pgx
 
-Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, pgx v5.13.0
-(`pgx`, `pgxpool`, `pgconn`, `pgtype`, `stdlib`), golangci-lint v2.15 and gopls v0.24 unless a rule
+Applies to the Go 1.27.5 toolchain with a go.mod `go` line of 1.26.0 or later, pgx v5.13.0
+(`pgx`, `pgxpool`, `pgconn`, `pgtype`, `stdlib`), golangci-lint v2.16 and gopls v0.25 unless a rule
 carries a version tag. Every server behaviour below was measured against PostgreSQL 17.11 from
 darwin/arm64 (`runtime.NumCPU()` 18); "(docs)" and "(source)" mark what was read, not run. What all `database/sql` drivers share is in [database-sql](database-sql.md); this
 file covers pgx and where `database/sql` + `pgx/v5/stdlib` differs. pgx fails on paths a happy test

@@ -1,6 +1,6 @@
 # Testing with pytest and unittest.mock
 
-Applies to Python 3.15, pytest 9.2, ruff 0.17, mypy 2.4. Framework-free; for FastAPI clients,
+Applies to Python 3.15, pytest 9.2, ruff 0.17, mypy 2.5. Framework-free; for FastAPI clients,
 lifespan, async and database fixtures, see the testing reference of the python-fastapi skill. Most
 pitfalls here are reported by **nothing**: the test passes.
 
@@ -102,7 +102,7 @@ def test_pay_prints_nothing(
 
 - `create_autospec(...)` is typed as returning `Any` (typeshed), so returning it straight from an
   annotated fixture or helper (`-> MagicMock`, `-> NonCallableMagicMock`, `-> PaymentClient`) is
-  mypy `no-any-return` under `strict` (mypy 2.4). Bind it to an annotated local first
+  mypy `no-any-return` under `strict` (mypy 2.5). Bind it to an annotated local first
   (`mock: MagicMock = create_autospec(PaymentClient, instance=True)` and `return mock`) or `cast`
   it. `MagicMock(spec=PaymentClient)` is typed `MagicMock` and passes as is, but checks only
   attribute names, not call signatures.
@@ -163,7 +163,7 @@ package installed from a wheel and the source edited afterwards (pytest 9.2):
   checking `tests` as a directory without `explicit_package_bases`, it finds any module that
   another file imports as `tests.x` under two names (`x` and `tests.x`, `conftest` or a helper
   module alike), stops at `Source file found twice under different module names` and checks
-  nothing else (mypy 2.4); a single-file target passes. `tests/__init__.py` fixes both (with the
+  nothing else (mypy 2.5); a single-file target passes. `tests/__init__.py` fixes both (with the
   package at the repository root, `pytest` then imports the source tree, table above);
   `explicit_package_bases = true` fixes mypy only.
 

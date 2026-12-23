@@ -1,10 +1,11 @@
 # REST controllers, validation, and error responses
 
 Spring MVC on Boot 4.2 / Framework 7.1. The web starter is `spring-boot-starter-webmvc`. The old
-`spring-boot-starter-web` still resolves in 4.2.0 but is a deprecated alias (its POM says so); use the
+`spring-boot-starter-web` still resolves in 4.2.1 but is a deprecated alias (its POM says so); use the
 new name in new builds and leave existing ones alone unless the task is the migration. Keep the
 project's existing error contract; this file describes how to build or extend one without
-Kotlin-specific surprises. Behavior marked 4.2.0 was run on Tomcat 11.0.27.
+Kotlin-specific surprises. Behavior marked 4.2.0 was run on Tomcat 11.0.27, 4.2.1 on
+11.0.30.
 
 Contents: [Controllers and DTOs](#controllers-and-dtos) ·
 [Error responses with ProblemDetail (RFC 9457)](#error-responses-with-problemdetail-rfc-9457) ·
@@ -68,7 +69,7 @@ Also:
   `HandlerMethodValidationException`, **not** `MethodArgumentNotValidException`. Handle both.
   - Do **not** put `@Validated` on the controller class. That switches to AOP-based method validation,
     which raises `ConstraintViolationException` instead. MVC's error handling does not map it, so a
-    bad `size=0` becomes a **500** (verified on Boot 4.1.1 and 4.2.0, with and without a catch-all
+    bad `size=0` becomes a **500** (verified on Boot 4.1.1, 4.2.0 and 4.2.1, with and without a catch-all
     advice).
   - When a handler has constraints directly on parameters, MVC method validation also covers the
     `@Valid @RequestBody` argument, and its failures arrive as `HandlerMethodValidationException` too.
@@ -76,8 +77,18 @@ Also:
 - Path variables and query parameters are converted by Spring's conversion service, not by Jackson.
   Enums use case-sensitive `Enum.valueOf` (`/orders?status=paid` fails for `PAID` with 400); register
   a converter if the API accepts other spellings. Kotlin value-class parameters are supported in
-  Framework 7 (`@RequestParam id: OrderId` bound `?id=5` and answered 400 for `?id=abc` on 7.1.0); test
+  Framework 7 (`@RequestParam id: OrderId` bound `?id=5` and answered 400 for `?id=abc` on 7.1.0 and 7.1.1); test
   invalid input for both.
+- **(Framework 7.1.1) `@ModelAttribute` setter binding stops at 5 nested levels.** 7.1.0 bound a form field six
+  levels deep; 7.1.1 rejects it with 400 (`Nesting depth of request parameter exceeds the maximum`) when the
+  path starts with a property of the target; a path under an unknown property is ignored. The client sees
+  401 instead when the security chain also protects the `/error` dispatch
+  ([security](security.md#filter-chain-in-kotlin)). Raise the limit with `binder.setMaxNestedPathDepth(n)` in an
+  `@InitBinder` method, before anything there reads `binder.bindingResult` (it throws afterwards).
+  Constructor binding (data classes) still allows 100 levels.
+- Use one `*` per pattern in `setAllowedFields`/`setDisallowedFields`, or list the fields. With several, a long
+  parameter name took disproportionate CPU time (CVE-2026-59496, fixed in Framework 7.1.1). The same release fixes
+  this for content-hash static resources (`spring.web.resources.chain.strategy.content.enabled`, CVE-2026-59451).
 - Kotlin default values make request parameters optional (`@RequestParam size: Int = 20`); do not
   add `required = false`/`defaultValue` on top.
 
@@ -110,13 +121,13 @@ Three ways to produce `application/problem+json`:
    application defines such an advice, Boot backs off its own.
 3. (Framework 7.1) `WebMvcConfigurer.configureProblemDetails` with
    `configurer.renderUnhandledExceptions(true)`: every exception that no `@ExceptionHandler` handles
-   renders as a Problem Detail. Measured on Boot 4.2.0: an `IllegalStateException` became 500 with
+   renders as a Problem Detail. Measured on Boot 4.2.0 and 4.2.1: an `IllegalStateException` became 500 with
    only `status` and `title` (the message was not exposed), a `@ResponseStatus(I_AM_A_TEAPOT)`
    exception kept 418, and 404/405 looked as they do with option 2. It needs no catch-all handler;
    domain mappings still need an advice or `ErrorResponseException` subclasses. **With method
    security it turns denials into 500**: a `@PreAuthorize` denial (`AuthorizationDeniedException`)
-   rendered as `500` instead of `403`, also when an advice rethrew it (Boot 4.2.0, MockMvc with the
-   security filter chain). Keep option 3 off there, or map `AccessDeniedException` to `403` in an
+   rendered as `500` instead of `403`, also when an advice rethrew it (Boot 4.2.0 with MockMvc and the
+   security filter chain, 4.2.1 over a socket). Keep option 3 off there, or map `AccessDeniedException` to `403` in an
    advice (measured: `403`).
 
 Option 2 in Kotlin:
@@ -165,7 +176,7 @@ class ApiExceptionHandler : ResponseEntityExceptionHandler() {
 - **Extend `ResponseEntityExceptionHandler` when you add a catch-all `Exception` handler.** Without it,
   the catch-all also catches Spring's own exceptions (`NoResourceFoundException` 404,
   `HttpRequestMethodNotSupportedException` 405, `HttpMessageNotReadableException` 400) and turns them
-  into 500s (404 and 405 measured on 4.2.0).
+  into 500s (measured on 4.2.1; 404 and 405 also on 4.2.0).
 - The inherited `protected val logger` (commons-logging) shadows a file-level `logger`. Name your
   logger differently ([kotlin-spring-basics](kotlin-spring-basics.md#logging)).
 - **A catch-all must rethrow security exceptions.** `@PreAuthorize`/`@Secured` denials raise an
@@ -188,7 +199,7 @@ class ApiExceptionHandler : ResponseEntityExceptionHandler() {
 - Stable machine-readable codes go in extension properties (`errorCode`). The `type` URI is optional
   (defaults to `about:blank`); when set, keep it stable and project-owned.
 - **(Framework 7.1) `instance` is no longer filled in.** Earlier versions set it to the request path
-  (Framework 7.1 release notes); on Boot 4.2.0 no Problem Detail body from the three options above
+  (Framework 7.1 release notes); on Boot 4.2.0 and 4.2.1 no Problem Detail body from the three options above
   carried `instance` (measured). Set it yourself if clients or tests read it.
 - Never return exception messages from infrastructure (SQL, driver, stack traces) in `detail`. Log
   them; return a generic message.
@@ -212,7 +223,7 @@ Follow the existing mapping when the project has one; consistency matters more t
 - **A handler's status comes from its return value or `@ResponseStatus`, not from the exception.**
   A Kotlin `@ExceptionHandler fun handle(e: SomeException) { log.warn(e) { "..." } }` returns `Unit`
   (`void`); in a `@RestControllerAdvice` or a plain `@ControllerAdvice` that answers **200 with an empty
-  body** (measured on 4.2.0 with a `@RestControllerAdvice`). Return a
+  body** (measured on 4.2.0 and 4.2.1 with a `@RestControllerAdvice`). Return a
   `ProblemDetail`/`ResponseEntity` or add `@ResponseStatus`. This matters most for callers that read
   only the status, such as webhook senders deciding whether to retry
   ([security](security.md#responding-to-webhook-deliveries)).
@@ -241,7 +252,7 @@ A handler cannot change the status once the body is being streamed (large downlo
 
 - Customize the mapper with a `JsonMapperBuilderCustomizer` bean (`org.springframework.boot.jackson.autoconfigure`).
   The Jackson 2 `Jackson2ObjectMapperBuilderCustomizer` is not on the classpath of a Boot 4.2 project
-  unless the deprecated `spring-boot-jackson2` module (still in the 4.2.0 BOM) is added, so old code
+  unless the deprecated `spring-boot-jackson2` module (still in the 4.2.1 BOM) is added, so old code
   does not compile by default.
 - Custom serializers registered as components use `@JacksonComponent` (`org.springframework.boot.jackson`);
   `@JsonComponent` is likewise absent from the default classpath.
@@ -282,7 +293,8 @@ For create/charge-style endpoints that clients retry:
 - Enabling it changes behavior for existing clients: a version resolver (header, query parameter,
   path segment, or media-type parameter) is required, and by default a request **without** a version
   is rejected with 400 (as is an unsupported one; with `spring.mvc.apiversion.default` set, an
-  unversioned request got the default; measured on 4.2.0). Configure the resolver, whether the version is required, the default
+  unversioned request got the default; measured on 4.2.0 and 4.2.1). That includes requests to
+  mappings that declare no version (400 on both). Configure the resolver, whether the version is required, the default
   version, and the supported versions together, and test missing, unsupported, and default-version
   requests.
 
@@ -313,6 +325,7 @@ For create/charge-style endpoints that clients retry:
 - Agent implements idempotency as check-then-insert - enforce it with a unique claim in the same transaction.
 - Agent uses `Jackson2ObjectMapperBuilderCustomizer` or `@JsonComponent` in Boot 4 - neither is on the classpath unless the deprecated `spring-boot-jackson2` module is added; use `JsonMapperBuilderCustomizer` / `@JacksonComponent`.
 - Agent asserts `instance` in a Problem Detail after upgrading to Boot 4.2 - Framework 7.1 no longer sets it to the request path; set it explicitly or drop the assertion.
+- Agent upgrades to Framework 7.1.1 and leaves deeply nested `@ModelAttribute` forms untested - a field more than 5 levels deep now answers 400; raise `setMaxNestedPathDepth` or flatten the form.
 
 ## Official sources
 

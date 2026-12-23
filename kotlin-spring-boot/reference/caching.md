@@ -3,7 +3,9 @@
 `@Cacheable`/`@CachePut`/`@CacheEvict` with Kotlin types on Boot 4.2.0 (Framework 7.1.0, Spring Data
 Redis 4.2.0 on Lettuce, Jackson 3.1), Kotlin 2.5.0. Every statement below was run against Boot's
 default in-memory cache and a Redis 8 cluster (cluster-mode client), and again on a standalone Redis 8
-(the bare `Instant` case only there); only the counts of the asynchronous writes differed.
+(the bare `Instant` case only there); only the counts of the asynchronous writes differed. The
+serializer, TTL, prefix and transaction rows gave the same results on Boot 4.2.1 (Framework 7.1.1,
+Data Redis 4.2.1, standalone Redis 8).
 Transaction boundaries themselves are in [transactions](transactions.md#after-commit-side-effects).
 
 Contents: [Which cache you get](#which-cache-you-get) · [Redis defaults](#redis-defaults) ·
@@ -34,6 +36,16 @@ Contents: [Which cache you get](#which-cache-you-get) · [Redis defaults](#redis
   hung, cache held `COROUTINE_SUSPENDED`). A body that did not suspend was cached normally, so a
   test whose fake never suspends passes.
 
+- **`@Cacheable(sync = true)` with a `CacheErrorHandler` that swallows errors** (for example
+  `LoggingCacheErrorHandler`) hides the method's own exception on Framework 7.1.0: while the cache is
+  down, a method that throws `NotFoundException` gives the caller the cache's exception instead.
+  7.1.1 throws the method's exception, as does `sync = false` on both.
+- **An `AsyncCacheLoader` bean changes behavior between 4.2.0 and 4.2.1** (Caffeine,
+  `spring.cache.caffeine.cache-mode=async`). 4.2.0 ignores it; 4.2.1 loads every missing key of a
+  plain `@Cacheable` method through it, blocking or `CompletableFuture`, and the annotated method's body
+  no longer runs (with `sync = true` it still does). Do not combine a loader bean with `@Cacheable` methods
+  that load their own values.
+
 ## Redis defaults
 
 Boot's Redis cache configuration (Boot 4.2, Data Redis 4.2):
@@ -53,6 +65,10 @@ Boot's Redis cache configuration (Boot 4.2, Data Redis 4.2):
   that starts from `builder.cacheDefaults()`, as in the snippet below.
 - No `spring.cache.redis.*` property switches transaction support or synchronous writes (Boot 4.2
   metadata); both are builder calls.
+- `RedisTemplate` calls that get the TTL wrong on Data Redis 4.2.0 without an error (4.2.1 is right):
+  `rename` between keys in different cluster slots drops the TTL (`TTL` -1; same slot or standalone
+  keeps it), and `expire(key, Expiration.milliseconds(1500), options)` sets 1,500 **seconds**. The
+  `expire(key, Duration)` overload was right on both.
 
 ## JSON values for Kotlin types
 
@@ -161,7 +177,13 @@ class CacheWriteConfig {
   entry was gone (Framework 7.1.0, the decorator over a simple cache).
 - `immediateWrites()` makes `put`/`evict` return after Redis applied them (0 of 20 immediate reads
   missed). Use it where a read right after the write must see it: evict-then-reload, and tests.
-- Whether a failed asynchronous write reaches the caller or a log was not run.
+- **A failed asynchronous write is invisible.** With Redis not answering, `@CachePut` and `@CacheEvict`
+  returned normally, a registered `CacheErrorHandler` was not called, and nothing was logged at WARN
+  (Data Redis 4.2.0 and 4.2.1), so an entry that should have been evicted stays. With
+  `immediateWrites()` the caller gets the exception (`QueryTimeoutException`,
+  `RedisConnectionFailureException`), or the error handler is called. With `transactionAware()` as well,
+  a write inside an outer transaction runs after its commit: the exception then reached the caller past
+  the error handler, with the database row already committed.
 
 ## Testing
 
@@ -186,6 +208,7 @@ class CacheWriteConfig {
 - Agent sets `spring.cache.cache-names` and changes the serializer only through `cacheDefaults` in a customizer - the named caches keep JDK serialization.
 - Agent relies on `transactionAware()` for `@CacheEvict(beforeInvocation = true)` - that eviction is applied at once and survives a rollback.
 - Agent mutates an object returned from the simple cache - the cached entry changes with it.
+- Agent relies on a `CacheErrorHandler` or an exception to notice failed evictions on Boot's default Redis cache - asynchronous writes report nothing; use `immediateWrites()`.
 - Agent caches a lookup that can return `null` - the `null` is cached; add `unless = "#result == null"`.
 
 ## Official sources

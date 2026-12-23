@@ -50,7 +50,7 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
   request, never a module-level session.
 - Pool connections belong to the event loop that created them. An engine created at import time and
   used from another loop (a second `asyncio.run`, a test with its own loop) fails when it **reuses
-  a pooled connection** from the earlier loop (SQLAlchemy 2.1.9, asyncpg 0.32; the same with
+  a pooled connection** from the earlier loop (SQLAlchemy 2.1.10, asyncpg 0.32; the same with
   2.1.6 and 0.31). With `pool_pre_ping=True` every second run fails with
   `RuntimeError: ... attached to a different loop`: the broken connection is discarded, so
   failures alternate, which looks like flakiness. Without it the first reuse fails with that
@@ -95,8 +95,8 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
   they do not commit.
 - After a failed statement the session is unusable until `await session.rollback()`. After a failed
   flush or commit the next statement raises `PendingRollbackError`; after a failed `execute()`
-  (Core or `text()` statement) it raises `DBAPIError: current transaction is aborted, commands
-  ignored until end of transaction block`. To recover from an expected failure and continue,
+  (Core or `text()` statement) it raises `InternalError: current transaction is aborted, commands
+  ignored until end of transaction block` (a plain `DBAPIError` up to SQLAlchemy 2.1.9). To recover from an expected failure and continue,
   isolate it in a savepoint. Objects that were pending before the savepoint are flushed when the
   savepoint begins and survive its rollback. Without the leading `flush()` in the function below,
   an invalid **earlier** object would fail inside the `try`: the function would return `False` for
@@ -129,6 +129,14 @@ async def add_tag_if_new(session: AsyncSession, name: str) -> bool:
     return True
 ```
 
+- With asyncpg, SQLAlchemy up to 2.1.9 raises a plain `DBAPIError` for a deadlock, a statement
+  timeout and a rejected password, so `except OperationalError` misses them; from 2.1.10 they are
+  `OperationalError`, and bad input (`'x'::int`, a wrong bind type, division by zero) is `DataError`.
+  A retry on `OperationalError` written for connection failures now also repeats a statement that
+  timed out. A connection the server terminated between statements, or while it sat in the pool, is an
+  `InterfaceError` on both versions; one terminated while a statement runs is an `OperationalError`
+  (`DBAPIError` up to 2.1.9). Catch `DBAPIError` and decide by `exc.connection_invalidated` (true in
+  all three) and `exc.orig.sqlstate` (PostgreSQL 17, asyncpg 0.32).
 - A batch job (worker, cron, consumer) that loops over items on one session with a `try` per item
   isolates nothing: after the first `IntegrityError`, every later item, a read of `item.id` in the
   `except` block (for an item loaded before the failed flush; a new object still answers from
@@ -435,6 +443,7 @@ class Base(DeclarativeBase):
 - Agent adds `ON DELETE CASCADE` to the foreign key and leaves the relationship at the default cascade - `session.delete(parent)` nulls the children's foreign keys first and they survive as orphans (those in a loaded collection even with `passive_deletes=True`); use `cascade="all, delete-orphan", passive_deletes=True`.
 - Agent sets `pool_timeout` to bound slow queries - it only bounds waiting for a connection.
 - Agent continues with a session after `IntegrityError` without rollback - `PendingRollbackError` or "current transaction is aborted"; use `begin_nested()`.
+- Agent retries deadlocks with `except OperationalError` on asyncpg - never matched up to SQLAlchemy 2.1.9 (plain `DBAPIError`); from 2.1.10 it matches, and statement timeouts are retried too.
 - Agent processes a batch on one session with a `try` per item - the first database error aborts the whole batch, its failure marker included.
 - Agent reads an unloaded many-to-one that works in one code path - the target was in the identity map; another path raises `MissingGreenlet`.
 - Agent passes the request's session to a background task - it works and, once the task uses it, holds a connection until the task ends.
@@ -446,7 +455,7 @@ class Base(DeclarativeBase):
 - Agent writes naive datetimes (`datetime.now()`, `datetime.utcnow()`) - the stored instant depends on the host timezone.
 - Agent creates the engine at import time and uses it from more than one event loop - "different loop" errors on every second use, or an asyncpg `InterfaceError` on every use after the first failure.
 - Agent installs `sqlalchemy` without the `asyncio` extra - no `greenlet`; importing `sqlalchemy.ext.asyncio` fails.
-- Agent calls `session.in_transaction()` on an `async_scoped_session` - `AttributeError`: the proxy forwards `begin`, `commit`, `rollback`, `flush`, `refresh` and `execute` but not `in_transaction` (SQLAlchemy 2.0.48, 2.1.3, 2.1.6 and 2.1.9). Call it on the current session (`session()`), and remember that autobegin makes it `True` after any read.
+- Agent calls `session.in_transaction()` on an `async_scoped_session` - `AttributeError`: the proxy forwards `begin`, `commit`, `rollback`, `flush`, `refresh` and `execute` but not `in_transaction` (SQLAlchemy 2.0.48, 2.1.3, 2.1.6, 2.1.9 and 2.1.10). Call it on the current session (`session()`), and remember that autobegin makes it `True` after any read.
 - Agent passes `poolclass=StaticPool` for every `sqlite+aiosqlite` URL, file databases included - all sessions share one connection, so another request's `close()` (a rollback) discards this request's flushed rows and its commit stores nothing. Use StaticPool only for `:memory:`, no-database and `mode=memory` URLs; SQLAlchemy 2.1.3 deprecates choosing it by itself for `mode=memory`.
 - Agent creates two engines from one in-memory SQLite URL (writer and reader) - two separate databases: `create_all` on one, `no such table` on the other.
 - Agent routes reads to a replica from `get_bind` by statement type (`Insert`/`Update`/`Delete` to the writer, everything else to the reader) - `refresh()` after `flush()`, a `SELECT` after Core DML, `with_for_update()`, `text()` DML and the pre-`SELECT` of `synchronize_session="fetch"` all hit the reader (verified with two file engines on one SQLite file). Pin the session to the writer after its first write (`after_flush`, and `do_orm_execute` for ORM update/delete) and give locking reads an explicit opt-in.
