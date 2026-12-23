@@ -7,8 +7,8 @@ description: >
   type hints (parameters, return types, generics, Protocol, TypedDict, dataclasses, Enum), mypy or
   ruff findings, default arguments, comprehensions, truthiness and None, string, number and datetime
   handling, exceptions and cleanup, context managers, thread and process pools, logging, imports,
-  naming, lint and type-check configuration, and ty or pyright instead of mypy. Also use when Python
-  code "works but returns the wrong thing" (a default that is shared between calls, a zero treated
+  naming, lint and type-check configuration, dependency versions, and ty or pyright instead of
+  mypy. Also use when Python code "works but returns the wrong thing" (a default that is shared between calls, a zero treated
   as missing, a comparison that is always False, a check that never runs). Framework specifics live
   elsewhere: use python-fastapi together with this skill for FastAPI, Pydantic, SQLAlchemy and
   asyncio service code.
@@ -46,6 +46,18 @@ Version-bound statements are tagged `(Python 3.15)`, `(ruff 0.17)`, `(mypy 2.5)`
 The project's own configuration wins. Read `pyproject.toml` (or `ruff.toml`, `mypy.ini`,
 `setup.cfg`) and the root `AGENTS.md`/`CLAUDE.md` first, and check `python --version` of the
 interpreter that actually runs the code.
+
+### Choosing a version
+
+A version that goes into `pyproject.toml`, a requirements file, a hook or a CI job is checked for
+published vulnerabilities first, tools included. Lock the candidate on a scratch copy or branch and
+scan that lock: `uv audit --locked` (uv 0.14, experimental), or, for a fully pinned file,
+`pip-audit --disable-pip --no-deps --strict -r requirements.txt`. Then read the project's own advisories
+(`gh api --paginate repos/<owner>/<repo>/security-advisories`) and the release notes up to the newest patch. A
+clean scan alone proves little: advisories published only in a project's repository were missing
+from both scanners for up to eight weeks (`pydantic` 2.13.0, `sqlalchemy` 2.1.9; uv 0.14.0, pip-audit
+2.10.1). Exit code `1` means findings, but also a stale lock (`uv audit --locked`) or no network
+(`pip-audit`), so read the output.
 
 ## Workflow
 
