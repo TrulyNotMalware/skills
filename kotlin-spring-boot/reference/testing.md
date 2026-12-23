@@ -1,11 +1,9 @@
 # Testing Kotlin + Spring Boot
 
 Kotest 6 + MockK on the JUnit Platform, Spring Boot 4 test slices, Testcontainers 2. Class locations
-were checked in the Boot 4.2.0 jars, and the snippets compiled and ran with Boot 4.2.0, Kotlin 2.5.0,
-Kotest 6.2.7, MockK 1.14.13, SpringMockK 5.0.1 and Testcontainers 2.0.5 (Testcontainers compile only).
-Statements that name 4.2.0 or Kotest 6.2.7 were re-run there; not re-run on 4.2: `@DynamicPropertySource`
-list merging, the shared in-memory database rules, the transaction-guard example, and `@MockkBean`
-clearing in `Root` mode.
+were checked in the Boot 4.2.1 jars, and the snippets compiled and ran with Boot 4.2.1, Kotlin 2.5.0,
+Kotest 6.3.0, MockK 1.14.13, SpringMockK 5.0.1 and Testcontainers 2.0.5 (Testcontainers compile only).
+Statements that name 4.2.1 or Kotest 6.3.0 were run there; an older tag means not re-run.
 
 Contents: [Choose the smallest test that would have failed](#choose-the-smallest-test-that-would-have-failed) ·
 [Dependencies (Gradle Kotlin DSL)](#dependencies-gradle-kotlin-dsl) ·
@@ -45,7 +43,7 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-testcontainers")        // @ServiceConnection
     testImplementation("org.testcontainers:testcontainers-postgresql")               // Testcontainers 2 naming
 
-    testImplementation(platform("io.kotest:kotest-bom:6.2.7"))
+    testImplementation(platform("io.kotest:kotest-bom:6.3.0"))
     testImplementation("io.kotest:kotest-runner-junit5")
     testImplementation("io.kotest:kotest-assertions-core")
     testImplementation("io.kotest:kotest-extensions-spring")  // io.kotest group since Kotest 6
@@ -126,28 +124,28 @@ it joins an existing test transaction and rolls back with it. It commits indepen
 starts a transaction of its own: in the container block above, with `REQUIRES_NEW`, or when the leaf
 code runs on another thread. Kotest's default dispatch keeps a leaf on the test thread across
 `delay`, but `withContext(Dispatchers.IO) { ... }` leaves it, and a spec with `blockingTest = true`
-runs the whole leaf elsewhere, so even a plain repository `save` there commits (Kotest 6.2; re-run on
-6.2.7 with `withContext(Dispatchers.IO)` and with a leaf's `config(blockingTest = true)`).
+runs the whole leaf elsewhere, so even a plain repository `save` there commits (Kotest 6.2.7 and 6.3.0,
+run with `withContext(Dispatchers.IO)` and with a leaf's `config(blockingTest = true)`).
 
 - Register Spring with `@ApplyExtension(extensions = [SpringExtension::class])` on the spec
   (`io.kotest.extensions.spring.SpringExtension`), or once in the project config. The no-arg form
   uses `SpringTestLifecycleMode.Test`. Inside the spec, call `extensions(SpringExtension())` from
   `init` (field injection only: the spec already exists when `init` runs, so constructor injection
   needs `@ApplyExtension` or the project config). `override fun extensions()` does not compile in
-  Kotest 6 (it is final; 6.2.7: "'extensions' in 'Extendable' is final").
+  Kotest 6 (6.3.0: "'extensions' in 'Extendable' is final and cannot be overridden").
 - Inject through an `@Autowired constructor(...)`. Field injection with `lateinit var` also works,
   but the constructor form matches production code.
 - **Transaction scope follows the lifecycle mode.** In `Test` mode, Spring's test transaction wraps
   each leaf test (`then`), not the `given`/`when` containers. Code in a container block runs outside
   any test transaction: `TestEntityManager.flush()` fails with "No transactional EntityManager found"
-  (Kotest 6.2.7; the same call in the leaf succeeded).
+  (Kotest 6.3.0; the same call in the leaf succeeded).
   Inherited CRUD methods (`save`, `findById`, ...) run in their own repository transaction and commit;
   declared query methods have no transaction of their own by default. `SpringTestLifecycleMode.Root` makes the root
   test the unit instead, so container blocks run inside the test transaction. Read the project's
   setting before reasoning about what is committed.
 - `Root` mode registered by the spec itself (`extensions(SpringExtension(SpringTestLifecycleMode.Root))`)
   cannot be combined with constructor injection: the spec must be instantiated before its own
-  extension exists ("should have a zero-arg constructor", Kotest 6.2.7). Use `@Autowired lateinit var` fields
+  extension exists ("should have a zero-arg constructor", Kotest 6.3.0). Use `@Autowired lateinit var` fields
   there, or register the Root-mode extension in the project config.
 - When a container step needs a transaction (lazy loading, locks, first-level cache effects), wrap it
   in `TransactionTemplate` explicitly, as `inTx` above.
@@ -172,7 +170,41 @@ runs the whole leaf elsewhere, so even a plain repository `save` there commits (
   before relying on it.
 - Kotest project config (`AbstractProjectConfig`) is not found by classpath scanning in Kotest 6.
   Place it as `io.kotest.provided.ProjectConfig`, or point the `kotest.framework.config.fqn` system
-  property at it. A config in another package is silently ignored (both re-run on Kotest 6.2.7).
+  property at it. A config in another package is silently ignored (both run on Kotest 6.3.0).
+- **Kotest's concurrent modes break Spring's test transaction, and since 6.3.0 the suite can stay green.**
+  The test transaction is bound to a thread. On 6.2.7 the concurrent modes interleaved everything on one
+  thread; 6.3.0 uses `Dispatchers.Default`, where a leaf can resume on another thread after a suspension
+  and the rollback misses its writes.
+  - Concurrent specs (`SpecExecutionMode.Concurrent`): on 6.3.0 five `@DataJpaTest` specs, with the
+    extension in the project config, passed all 100 leaves and left 44 of 200 rows committed, in both
+    runs, nearly all from leaves that call `delay`. With `LimitedConcurrency(3)`, two of three specs were
+    green with 42 of their 80 rows committed; the third failed with "Cannot start new transaction without
+    ending existing transaction". On 6.2.7 three of the five specs failed with that message, and one
+    passed with all of its 40 rows committed.
+  - Concurrent tests (`TestExecutionMode.Concurrent`): only root tests run at the same time; 20 leaves
+    under one root ran one by one and rolled back. On 6.3.0, 20 root tests in one `@DataJpaTest` spec
+    failed with the same message in every run, with or without `delay`. Fewer roots can pass: four roots
+    with five leaves each were green in two of three runs, and the third failed with 4 rows committed.
+    `TestExecutionMode.LimitedConcurrency(4)` can pass with writes left behind: in two of four runs of one
+    `@SpringBootTest @Transactional` spec all 40 tests were green and 2 rows stayed.
+  - Mark every spec with a test transaction `@Isolate` (`io.kotest.core.annotation`; `@DoNotParallelize` is
+    its deprecated predecessor). It keeps other specs away, not the spec's own tests: if the project config
+    sets a concurrent `testExecutionMode`, also put `testExecutionMode = TestExecutionMode.Sequential` in
+    the spec. With both, all leaves passed and 0 rows were left; with `@Isolate` alone the specs failed as above.
+  - Plain specs race too: a spec-body `var` incremented by concurrent tests lost most increments, and a
+    `ThreadLocal` was gone after `delay`. The default sequential mode did not change.
+- **Kotest 6.3.0 changes the result of existing suites** (each run on 6.2.7 and 6.3.0):
+  - A failed assertion inside `runInParallel` now fails the test; on 6.2.7 the test passed.
+  - `afterSpec` and `autoClose` now run after a failing `beforeSpec`, so cleanup meets a half-built fixture.
+  - `kotest.tags` set to `!Slow&!Flaky` excludes both; on 6.2.7 it needed spaces around `&` and, without them,
+    excluded nothing. It must reach the test JVM (`systemProperty("kotest.tags", ...)` in the `Test`
+    task): with only `-Dkotest.tags=...` on the `./gradlew` command line, every test ran.
+  - `randomOrderSeed` now fixes the order of a spec's root tests under `TestCaseOrder.Random`; on 6.2.7 two
+    runs differed.
+  - `kotest.proptest.default.seed` is now a global seed, and each property call derives its own from it, the
+    test's path and the call's position in the test. The values differ from 6.2.7, and renaming the test or
+    adding a call before it changes them. A failure prints both seeds: pin the one in "Repeat this test by
+    using seed ..." with `PropTestConfig(seed = ...)`. It replayed the values; the global seed there did not.
 - JUnit tests in Kotlin must return `Unit`. `@Test fun works() = runBlocking { result shouldBe 1 }` (an
   expression body) infers a non-`Unit` return type from the last expression, and JUnit **silently
   does not run it**: no failure, no test (JUnit 6.1.3: a failing assertion in such a method was never
@@ -243,7 +275,7 @@ runner
 ```
 
 With the default `/events`, a registration hard-coding `listOf("/events", "/events/*")` passed the
-same assertion; with `/v2/events` it failed (Boot 4.2.0).
+same assertion; with `/v2/events` it failed (Boot 4.2.1).
 
 ## MockK
 
@@ -386,8 +418,8 @@ class OrderControllerTest
 - Send JSON as raw strings for validation tests. A DTO serialized by the test cannot express a missing
   or `null` field that the Kotlin type forbids, and those are exactly the cases to test.
 - `application/problem+json` responses require either `spring.mvc.problemdetails.enabled=true`
-  (default `false` in Boot 4.1 and 4.2.0) or the application's own `ProblemDetail` exception handling.
-  Assert the content type only if the application enables one of them (the spec above passed on 4.2.0
+  (default `false`, also in Boot 4.2.1) or the application's own `ProblemDetail` exception handling.
+  Assert the content type only if the application enables one of them (the spec above passed on 4.2.1
   with the property set).
 - Security in the MVC slice: Boot 4 moved the slice's security auto-configuration into
   `spring-boot-security-test` (add `spring-boot-starter-security-test`), and `@WebMvcTest` does not
@@ -430,10 +462,9 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   - Artifacts are renamed with a `testcontainers-` prefix (`testcontainers-postgresql`, not `postgresql`).
   - Use `org.testcontainers.postgresql.PostgreSQLContainer` (non-generic). The old
     `org.testcontainers.containers.PostgreSQLContainer<SELF>` still exists but is deprecated (both
-    checked in the 2.0.5 jar that Boot 4.2.0 manages).
+    checked in the 2.0.5 jar, the version Boot 4.2.1 manages).
   - `@ServiceConnection` wires the datasource. No `@DynamicPropertySource` needed for supported services.
   - `@DataJpaTest` keeps it: `@AutoConfigureTestDatabase(replace = ...)` defaults to `NON_TEST` in Boot 4
-    (annotation default read in the 4.2.0 jar)
     (replace only non-test datasources), so a `@ServiceConnection` container is used as-is. Adding
     `replace = NONE` is unnecessary. Without any test datasource, the slice still swaps in an embedded
     database.
@@ -475,15 +506,15 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   never sets `TransactionSynchronizationManager.isActualTransactionActive()`, so a `check(…)` that
   refuses (or requires) an active transaction in a repository method is invisible to the mocked-manager
   spec of its caller: the unit spec stays green while a `DataSourceTransactionManager` over H2 fails
-  at once (observed on Boot 4.1.1). Drive the guarded call through the real caller with a real
+  at once (Boot 4.2.1). Drive the guarded call through the real caller with a real
   manager, and check that the spec fails with the guard removed.
 - **Pin `@Transactional(propagation = Propagation.MANDATORY)` by its exact exception.** Called
   without a transaction, the method throws `IllegalTransactionStateException` ("No existing
   transaction found for transaction marked with propagation 'mandatory'"). Remove the annotation from
   a `@Lock(PESSIMISTIC_WRITE)` repository query and the call still fails there, as
   `InvalidDataAccessApiUsageException: No active transaction` wrapping
-  `jakarta.persistence.TransactionRequiredException`, before any SQL is sent (Hibernate 7.4.15 on H2,
-  Boot 4.2.0). `shouldThrow<RuntimeException>` and `shouldThrowAny` pass both ways; assert
+  `jakarta.persistence.TransactionRequiredException`, before any SQL is sent (Hibernate 7.4.18 on H2,
+  Boot 4.2.1). `shouldThrow<RuntimeException>` and `shouldThrowAny` pass both ways; assert
   `shouldThrow<IllegalTransactionStateException> { ... }` (it is not a `DataAccessException`). Call it
   from a spec without a test transaction (`@Transactional(propagation = Propagation.NOT_SUPPORTED)` on
   a `@DataJpaTest` spec), and, as for any guard above, check that the spec fails with the annotation
@@ -491,7 +522,7 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
 - **`@TransactionalEventListener` in a hand-built `AnnotationConfigApplicationContext`** (no
   `@EnableTransactionManagement`) is not transactional. With the default `fallbackExecution = false`
   it never runs at all; with `fallbackExecution = true` it runs as a plain `@EventListener`:
-  immediately, inside the publishing transaction, and on rollback too (Framework 7.0.9 and 7.1.0, run;
+  immediately, inside the publishing transaction, and on rollback too (Framework 7.0.9, 7.1.0 and 7.1.1, run;
   details in [transactions](transactions.md#after-commit-side-effects)). Register the factory with
   `ctx.registerBean<TransactionalEventListenerFactory>()` (Kotlin extension in
   `org.springframework.context.support`) before asserting after-commit handoff or no-run-on-rollback;
@@ -505,7 +536,7 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
 - **A bean that requires a `Clock` with no default needs a `Clock` bean in every context that loads
   it.** Boot defines none, so a `@SpringBootTest`, including one booted from a test-only
   `@SpringBootApplication`, fails to start: "Parameter 0 of constructor in ...Expirer required a bean
-  of type 'java.time.Clock' that could not be found" (Boot 4.2.0). A slice fails only if it loads such
+  of type 'java.time.Clock' that could not be found" (Boot 4.2.1). A slice fails only if it loads such
   a bean: `@DataJpaTest` skips `@Component`s, but it loads a repository fragment implementation, and
   `TokenRepositoryCustomImpl(entityManager, clock)` failed it the same way. Declare the application's
   `Clock` bean first (without it the application does not start either); a context that does not load
@@ -544,13 +575,13 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
 - **A context test also runs the app's background triggers.** With `@EnableScheduling` active, every
   `@Scheduled` job is registered at startup, and `fixedDelay`/`fixedRate` jobs without a long
   `initialDelay` run during the test, against the test's database and `@MockkBean` stubs (Boot 4.1.1: a
-  `fixedDelay` job without `initialDelay` ran about 200 ms after startup, inside the test; Boot 4.2.0:
-  it had already run once when the test method started). Event
+  `fixedDelay` job without `initialDelay` ran about 200 ms after startup, inside the test; Boot 4.2.1:
+  a 50 ms job had run several times before the test method started). Event
   listeners run as well when the test commits: an `AFTER_COMMIT` listener calling an unmocked HTTP
   client failed with `ConnectException`, Spring only logged it, and the test stayed green. Gate
   scheduling with a property, and move `@EnableScheduling` off the `@SpringBootApplication` class and
   any other configuration into the gated class, or the gate does nothing. Boot 4.1 and 4.2 have no
-  `spring.task.scheduling.enabled` property (setting it changes nothing; the job still ran on 4.2.0,
+  `spring.task.scheduling.enabled` property (setting it changes nothing; the job still ran on 4.2.1,
   while the gate below stopped it and removed the `TaskScheduler` bean). Replacing one job bean with
   `@MockkBean` silences only that job. Mock outbound clients in context tests, so that a listener added
   later cannot reach a real service from existing tests.
@@ -570,9 +601,9 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
 - **A cached context is paused while another context runs.** Framework 7 stops the `SmartLifecycle`
   beans of a cached context when the next test class needs a different context, and starts them again
   when the context is reused (`spring.test.context.cache.pause`, default `on_context_switch`; also
-  `always` and `never`). Boot 4.2.0 (Framework 7.1.0), measured: a 50 ms `@Scheduled` job of context
+  `always` and `never`). Boot 4.2.1 (Framework 7.1.1), measured: a 50 ms `@Scheduled` job of context
   A ticked 0 times during a 1 s test that used context B and resumed when A was reused; a
-  `SmartLifecycle` bean of A saw `stop()` and then `start()` again. With `never`, A ticked 20 times
+  `SmartLifecycle` bean of A saw `stop()` and then `start()` again. With `never`, A ticked 19 times
   during B. The setting is read from a JVM system property or a `spring.properties` file on the test
   classpath; in `application.properties` it changed nothing. So a spec that expects background work
   of an earlier context (a job, a listener container, which is also a `SmartLifecycle`; not run) to
@@ -597,7 +628,8 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   `latest` and skips records sent before its partitions were assigned. A spec that sent right after
   the context started lost the record in 3 of 3 runs on one machine and in 3 of 9 on another
   (pre-created topic; 0 of 6 with an auto-created one), and a listener started after three sends got
-  only a later record (Boot 4.2.0, Spring Kafka 4.2.0, embedded broker). Set
+  only a later record (embedded broker; the race on Boot 4.2.0, the late listener on 4.2.1 with
+  Spring Kafka 4.2.1). Set
   `spring.kafka.consumer.auto-offset-reset=earliest` for the test (every record arrived), or wait with
   `ContainerTestUtils.waitForAssignment` before sending. A consumer built from
   `KafkaTestUtils.consumerProps` already uses `earliest`, so it sees records the application's
@@ -641,9 +673,9 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
   it) while the implementation's `role != MEMBER` already let guests invite.
 - A regression test must fail on the old code. Check this once by reverting the fix locally or by
   reasoning explicitly about which assertion would have failed.
-- **An empty spec passes.** With Kotest 6.2.5 on Gradle 9.7.1 and 6.2.7 on Gradle 9.9.3, a spec whose
+- **An empty spec passes.** With Kotest 6.2.7 and 6.3.0 on Gradle 9.9.4, a spec whose
   body registers no tests is reported as one passing entry named after the spec, and a `given` block
-  left without leaves is reported as a passing test. On 6.2.7 the empty spec's entry sits under a
+  left without leaves is reported as a passing test. The empty spec's entry sits under a
   `Gradle Test Run :<module>:test` suite instead of its own class, so `--tests '<the spec>'` alone ends
   in "No tests found for given includes". Neither guard catches it: Gradle 9's `failOnNoDiscoveredTests` fails only
   when the task discovers nothing at all, and Kotest's `failOnEmptyTestSuite` checks only for a run
@@ -696,6 +728,7 @@ class OrderRepositoryPostgresTest : BehaviorSpec({ /* ... */ })
 - Agent defines a top-level `@TestConfiguration` and never `@Import`s it - it is not picked up.
 - Agent writes fixtures in a Kotest container block and expects rollback - they are committed.
 - Agent sets `blockingTest = true` on a Spring spec, or wraps leaf writes in `withContext(Dispatchers.IO)` - the code leaves the test thread and its writes commit.
+- Agent turns on `SpecExecutionMode.Concurrent` to speed up a suite with `@DataJpaTest` or `@Transactional` specs - since Kotest 6.3.0 leaves can stay green while part of their writes is committed; mark those specs `@Isolate` and keep `testExecutionMode` sequential in them.
 - Agent uses `unmockkAll()` in a parallel suite - it removes other tests' global mocks.
 - Agent writes a JUnit `@Test fun x() = runBlocking { ... }` - non-`Unit` return, the test is silently skipped.
 - Agent uses `Thread.sleep` for async assertions - use `eventually` or Awaitility.

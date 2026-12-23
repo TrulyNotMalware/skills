@@ -1,7 +1,7 @@
 # Kotlin + Spring basics
 
 Build setup, dependency injection, configuration binding, JSON, and logging. Statements tagged with a
-version were re-checked on Spring Boot 4.2.0 with Kotlin 2.5.0 (runs, bytecode, or the 4.2 reference
+version were re-checked on Spring Boot 4.2.1 with Kotlin 2.5.0 (runs, bytecode, or the 4.2 reference
 docs, as each says).
 
 Contents: [Build setup (Gradle Kotlin DSL)](#build-setup-gradle-kotlin-dsl) ·
@@ -15,7 +15,7 @@ Contents: [Build setup (Gradle Kotlin DSL)](#build-setup-gradle-kotlin-dsl) ·
 
 ```kotlin
 plugins {
-    id("org.springframework.boot") version "4.2.0" apply false
+    id("org.springframework.boot") version "4.2.1" apply false
     kotlin("jvm") version "2.5.0"
     kotlin("plugin.spring") version "2.5.0" apply false
     kotlin("plugin.jpa") version "2.5.0" apply false
@@ -83,7 +83,7 @@ What each piece does:
   generates a synthetic no-arg constructor that Hibernate can call. Kotlin code cannot call it.
   Since Kotlin 2.3.20 it also opens those classes (see above).
 - `kotlin-reflect` is required by Spring (the Boot 4.2 docs list it with `kotlin-stdlib`).
-- Spring Boot 4 requires Kotlin 2.2+ and manages the Kotlin version (2.4.21 in Boot 4.2.0). If the
+- Spring Boot 4 requires Kotlin 2.2+ and manages the Kotlin version (2.4.21 in Boot 4.2.1). If the
   project pins a newer Kotlin in the plugins block, keep the compiler and `kotlin-reflect`/stdlib
   versions aligned ([gradle-build](gradle-build.md#importing-the-spring-boot-bom)).
 - Kotlin 2.1+ treats JSpecify annotations (used by Spring Framework 7) as strict nullability
@@ -183,11 +183,15 @@ data class SlackProperties(
 - Validation does not cascade by itself. Constraints inside a nested class (`Retry.maxAttempts`)
   are checked only when the nested property is marked `@Valid`, including when it is created
   from its default value.
-- Default values in the constructor act as property defaults. Value classes are the exception: the
-  Boot 4.2 docs say relying on a value class's default value does not work with property binding.
+- Default values in the constructor act as property defaults.
+- **Do not bind to a value class.** For `val zone: Zone = Zone("UTC")` with
+  `@JvmInline value class Zone(val id: String)`, `app.zone=KST` fails at startup ("object of type
+  java.lang.String is not an instance of ...Zone"), but `app.zone.id=KST` is ignored without a message and
+  the default stays (Boot 4.2.0 and 4.2.1; with `ignoreUnknownFields = false` on the annotation it fails at
+  startup as an unbound property). Bind a `String` and convert it, or use a `data class`.
 - **An unresolved placeholder is not a startup failure.** If YAML says `bot-token: ${SLACK_TOKEN}`
   and the variable is missing, the binder keeps the literal string `${SLACK_TOKEN}` (observed with
-  Boot 4.1.1 and 4.2.0). `@Value` fails fast instead (`PlaceholderResolutionException` at startup).
+  Boot 4.1.1, 4.2.0 and 4.2.1). `@Value` fails fast instead (`PlaceholderResolutionException` at startup).
   For required secrets, add a constraint that rejects the
   literal (for example `@field:Pattern(regexp = "^[^$].*")`) or validate in an `init` block.
 - A `data class` generates `toString()` with every field. Override it (as above) when the class holds
@@ -200,7 +204,7 @@ data class SlackProperties(
   `var url: String = ""` starts just as quietly with a blank value. With the key absent, the
   constructor-bound `data class` above fails at startup instead (`ConfigurationPropertiesBindException`,
   root cause `NullPointerException: Parameter specified as non-null is null`), and so does a
-  `lateinit var` with `@Validated` and `@field:NotBlank` (`BindValidationException`) (Boot 4.2.0,
+  `lateinit var` with `@Validated` and `@field:NotBlank` (`BindValidationException`) (Boot 4.2.1,
   measured).
 - Durations and sizes: use `Duration`/`DataSize` types so `5s`, `200ms`, `10MB` bind with units.
 - Profile documents override key by key, not as whole files. A list set in a profile replaces the
@@ -256,7 +260,7 @@ Rules:
   mapper bean.
 - `JsonNode` is `Iterable<JsonNode>` **and** declares its own `map(Function<? super JsonNode, R>)`
   that applies the function to the node itself (jackson-databind 3.2.2 from source; also present in
-  3.1.8, Boot 4.2.0's managed version, by `javap`). In
+  3.1.9, Boot 4.2.1's managed version, run). In
   Kotlin a member wins over an extension, so `node.map { … }` is that member and yields one value,
   not a `List`, with no warning (`EXTENSION_SHADOWED_BY_MEMBER` fires only where an extension is
   declared). Iterate explicitly: `node.values().map { … }` for array elements, `node.properties()` for
@@ -266,11 +270,11 @@ Rules:
   per field whether "absent" means error or default; do not make everything nullable. **Except with
   `spring.jackson.use-jackson2-defaults=true`:** a missing or `null` value for a non-null `Int`,
   `Long`, `Boolean` or `Double` then binds as `0`/`false` with a 200 (nested objects too), and `null`
-  for `val n: Int = 5` binds `0`, not `5`. `String` and other reference types still fail (Boot 4.2.0,
+  for `val n: Int = 5` binds `0`, not `5`. `String` and other reference types still fail (Boot 4.2.1,
   measured over HTTP).
 - **Boot 4.2 keeps Jackson 3's changed defaults.** With `spring.jackson.use-jackson2-defaults` at its
   default (`false`), the Boot mapper accepts unknown properties and writes dates as ISO strings, as
-  before, but these Jackson 3 defaults reach the HTTP API (Boot 4.2.0, measured over HTTP; `true`
+  before, but these Jackson 3 defaults reach the HTTP API (Boot 4.2.1, measured over HTTP; `true`
   restores the Jackson 2 behavior for each):
   - Content after the JSON value is rejected (`FAIL_ON_TRAILING_TOKENS`): `{"n":1} {"n":2}` or
     `{"n":1}x` gets a 400 (trailing whitespace is fine). Jackson 2 defaults read the first value and
@@ -295,7 +299,7 @@ Rules:
   reach a private `JsonMapper.builder()` instance. Check which mapper the failing boundary uses.
 - A private Jackson 3 mapper starts from Jackson 3's defaults, not Boot's, and **accepts unknown
   properties**: `FAIL_ON_UNKNOWN_PROPERTIES` is `false` for `JsonMapper.builder().build()` and
-  `JsonMapper.shared()` (jackson-databind 3.1.8; Jackson 2's `ObjectMapper()` had it `true`). Code
+  `JsonMapper.shared()` (jackson-databind 3.1.9; Jackson 2's `ObjectMapper()` had it `true`). Code
   ported from Jackson 2 that relied on the mapper to reject unexpected or misspelled fields now
   ignores them; enable the feature on the builder where strictness is the contract. The sorting,
   trailing-token and primitive-null defaults above are on in such a mapper too.
@@ -326,7 +330,7 @@ Spring MVC honours Kotlin default values for optional handler parameters
   `protected val logger` (commons-logging). A file-level `logger` is shadowed by the inherited member.
   Some calls then fail to compile (`logger.warn(e) { "..." }`: argument type mismatch), and others
   compile and log the wrong thing: `logger.info { "..." }` calls commons-logging's `info(Object)` and
-  logs the lambda object (`...$$Lambda/...@...`), not the message (Kotlin 2.5.0, Framework 7.1). Use a
+  logs the lambda object (`...$$Lambda/...@...`), not the message (Kotlin 2.5.0, Framework 7.1.1). Use a
   different name (`log`) and keep it consistent in the project.
 - Structured logging is built into Boot (`logging.structured.format.console=ecs|logstash|gelf`);
   do not add a Logstash encoder dependency just to get JSON logs.
