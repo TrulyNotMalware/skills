@@ -8,8 +8,8 @@ description: >
   generics, `when` exhaustiveness, enums and sealed types, data class equality, `copy` and
   `toString`, constructors, extension functions, collections and sequences, numbers and
   BigDecimal, strings and locale, lambdas and non-local return, exceptions, `runCatching` and
-  cancellation, compiler warnings, ktlint and detekt findings. Also use when Kotlin code "works
-  but does the wrong thing" (a "null" string in output, a new enum value falling into `else`, a
+  cancellation, compiler warnings, ktlint and detekt findings, dependency versions and CVEs. Also use when Kotlin code
+  "works but does the wrong thing" (a "null" string in output, a new enum value falling into `else`, a
   constructor value lost, a copy that resets a field, an overflow assigned to a Long). Use
   kotlin-spring-boot together with this skill for Spring Boot code.
 ---
@@ -26,18 +26,38 @@ reports each one. Read the matching reference before writing or reviewing code i
 
 Verified 2026-12-03 by running code on these versions (macOS arm64, Temurin 21; runtime results
 also on Temurin 25; Gradle 9.9.3). Version-bound statements are tagged `(Kotlin 2.5)`,
-`(ktlint 1.8)` or `(detekt 1.23)` / `(detekt 2.0)`; comparisons with Kotlin 2.4 were run on 2.4.21.
+`(ktlint 1.8)` / `(ktlint 2.0)` or `(detekt 1.23)` / `(detekt 2.0)`; comparisons with Kotlin 2.4 were
+run on 2.4.21. Re-verified 2026-12-23 on ktlint 2.0.0 (with 1.8.0 beside it), detekt 2.0.0-alpha.8
+(with alpha.7 beside it) and Gradle 9.9.4 (warning output); Kotlin and detekt 1.23.8 did not change
+and were not re-run.
 
 | Component | Baseline | Notes |
 |---|---|---|
 | Kotlin | 2.5.0 on JVM 21 | K2 compiler. On by default at language version 2.5: the unused return value checker (`check` mode) and the bracket and full name-based destructuring syntax. Opt-in checks: `explicitApi()`, `-Xreturn-value-checker=full`, `-Xname-based-destructuring=name-mismatch` |
-| ktlint | 1.8.0, `ktlint_official` | Formatting only: no semantic finding in about 55 probes. Rejects the destructuring syntax Kotlin 2.5 accepts by default ("Not a valid Kotlin file") |
-| detekt | 1.23.8 stable; 2.0.0-alpha.7 | 1.23.8 cannot load Kotlin 2.5 library metadata (it reads up to 2.1), so type-resolved rules miss calls into the standard library without an error; use detekt 2.0 with `--analysis-mode full` for them (alpha.7 is built on Kotlin 2.4.10 and resolves 2.5 code) |
+| ktlint | 2.0.0, `ktlint_official` | Formatting only: no semantic finding in 62 probe files (1.8.0 and 2.0.0). New Maven group `io.github.ktlint.core`; `com.pinterest.ktlint` ends at 1.8.0, which rejects the destructuring syntax Kotlin 2.5 accepts by default ("Not a valid Kotlin file"); 2.0.0 formats it |
+| detekt | 1.23.8 stable; 2.0.0-alpha.8 | 1.23.8 cannot load Kotlin 2.5 library metadata (it reads up to 2.1), so type-resolved rules miss calls into the standard library without an error; use detekt 2.0 with `--analysis-mode full` and `--classpath` (the compile classpath, standard library included) for them (alpha.8 is built on Kotlin 2.5.0 and accepts its new syntax; alpha.7, on 2.4.10, does not) |
 | kotlinx.coroutines | 1.11.0 | Only for the cancellation pitfalls |
 
 The project's own build wins. Read `build.gradle.kts` (Kotlin version, `compilerOptions`,
 `explicitApi`, `allWarningsAsErrors`), `.editorconfig` (ktlint settings), the detekt config if any,
 and the root `AGENTS.md`/`CLAUDE.md` first.
+
+### Choosing a version
+
+Before a library, plugin or tool version goes into the build, check it for published vulnerabilities:
+
+- **Ask the project's own repository too**:
+  `gh api --paginate repos/<owner>/<repo>/security-advisories` (without `--paginate`: the first 30 of
+  165 for Netty). OSV and the GitHub advisory database had no record (HTTP 404) of advisories that
+  Jackson, pgjdbc, Netty and ktlint had published in their repositories, so a clean scanner report is
+  not proof.
+- **Check that the coordinates are still alive.** A lookup by the old group reports an abandoned artifact
+  as up to date. Every ktlint from 0.41.0 to 1.8.0 is affected by GHSA-x7q5-2w27-9h7m (XXE in
+  `--baseline` parsing), and the fix exists only as `io.github.ktlint.core` 2.0.0 (its ALPHA-4 and ALPHA-5
+  are affected too).
+- **Check the tool version a plugin resolves as well as the plugin's own**: ktlint-gradle 15.0.1 runs
+  ktlint 1.5.0 unless `version` is set. `./gradlew :<module>:dependencies --configuration ktlint` shows it;
+  name a module that applies the plugin.
 
 ## Workflow
 
@@ -97,7 +117,7 @@ and drop them when they would fight an always-on rule.
   them: calls of Java methods and of function-type values (`onFailure(id, e)`). Positional
   arguments of the same type swap silently.
 - **No redundant `this.`** Write it only to reach a receiver member that a local or parameter
-  shadows. Neither ktlint 1.8 nor detekt 1.23/2.0 reports a redundant `this.`.
+  shadows. Neither ktlint 1.8/2.0 nor detekt 1.23/2.0 reports a redundant `this.`.
 - **Prefer the standard library and existing DSLs** over manual loops and builders when the
   result reads as one expression (`groupBy`, `associate`, `buildList`, `sumOf`, the project's own
   builders), as long as the always-on rules about clarity and scope functions hold.
@@ -154,7 +174,8 @@ says which tool, if any, reports the problem.
 ## Maintaining this skill
 
 When bumping the target versions: update the table above, then grep this directory for
-`Kotlin 2.`, `2.4`, `2.5`, `2.6`, `ktlint 1.`, `detekt 1.`, `detekt 2.`, `-X`, `alpha` and
+`Kotlin 2.`, `2.4`, `2.5`, `2.6`, `ktlint 1.`, `ktlint 2.`, `detekt 1.`, `detekt 2.`, `-X`, `alpha` and
 `Gradle 9.`, and re-run each tagged statement. Compiler diagnostics and detekt rules change
 between releases (new K2 checks, checks that become default, detekt rules that move between rule
-sets); re-run the pitfall-to-tool mapping in the references.
+sets); re-run the pitfall-to-tool mapping in the references. Look ktlint up under `io.github.ktlint.core`, and
+diff its rule ids between releases: the 2.0.0 release notes do not mention the `no-semi` rename.
