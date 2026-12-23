@@ -116,7 +116,8 @@ if __name__ == "__main__":
 
 - A script piped into `head` fails when the reader closes before all output fits the pipe: a
   `BrokenPipeError` traceback, then `Exception ignored while flushing sys.stdout` and exit code 120
-  (Python 3.14 and 3.15). A few lines usually pass, so a quick check misses it. Catching the error
+  (Python 3.14 and 3.15; under `python -u`, or when one large `write` failed, only the traceback and
+  exit code 1). A few lines usually pass, so a quick check misses it. Catching the error
   alone still ends in 120; flush inside the `try` and point stdout at `os.devnull`:
 
 ```python
