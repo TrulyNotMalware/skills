@@ -67,6 +67,12 @@ right but wrong together. This skill is the order of work that catches those bef
    a security decision, read the vendor's documentation for the method *and the token type* in use
    (a profile endpoint that returns an e-mail for user tokens promised nothing for bot tokens, and
    the scope it needed had to be requested together with another one).
+   A finding "version X has CVE Y" is decided the same way: by the version that is *resolved* (lock
+   file, dependency tree), by the condition in the advisory's text, and by its list of fixed versions.
+   A scanner that reports nothing refutes nothing, and it does not prove the fix either: advisories
+   published only by the vendor or in the project's repository were missing from OSV and the GitHub
+   advisory database for weeks. After the bump, print the resolved version again; a platform or BOM
+   can hold the old one.
 6. **Apply in small batches and re-check each batch.** Run an independent review lane and the
    execution checks on each batch's diff. Without a second lane, re-read the diff against each
    finding after a break from it, and run the execution checks. Where a stack skill exists, load
@@ -116,6 +122,9 @@ for one configuration only. Scripted bulk edits need an anchor assertion per rep
 - Agent judges a finding from the review's quoted code - the quote is from another commit.
 - Agent writes a replacement snippet while fixing a finding and commits it unrun - it does not
   compile.
+- Agent closes a vulnerable-dependency finding because the scanner is silent, or because the declared
+  version went up - the advisory is not in the scanner's database, or a BOM still resolves the old
+  version.
 - Agent marks an item done because the suite is green - the test environment could not see the
   defect, or the new test passes with the fix reverted.
 - Agent hands a worker an inference listed as a measured fact - the worker copies it into code
