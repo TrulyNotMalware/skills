@@ -147,7 +147,8 @@ def pairs(names: list[str], ages: list[int]) -> dict[str, int]:
 - `datetime.now()` and `datetime.utcnow()` return naive values; `utcnow` is deprecated. Use
   `datetime.now(UTC)`. Comparing a naive with an aware value with `<` raises `TypeError`, but
   `==` just returns `False`. ruff `DTZ` reports the naive constructors once selected. The default
-  rule set of ruff 0.17 keeps only `utcnow` and `utcfromtimestamp` (`DTZ003`, `DTZ004`);
+  rule set of ruff 0.17 keeps only `datetime.today()`, `utcnow` and `utcfromtimestamp`
+  (`DTZ002`-`DTZ004`);
   `datetime.now()`, `date.today()` and `datetime(...)` without `tzinfo` (`DTZ005`, `DTZ011`,
   `DTZ001`), which the ruff 0.16 default set included, need `DTZ` selected.
 - Aware values in the **same** zone are compared and subtracted by their wall-clock fields. The
@@ -162,8 +163,10 @@ def pairs(names: list[str], ages: list[int]) -> dict[str, int]:
   `PYTHONUTF8=0` or `-X utf8=0`. The same file then reads differently on
   Windows, under a non-UTF-8 locale, or on another interpreter. Always pass `encoding="utf-8"`
   (`encoding="locale"` when the locale's encoding is really meant). ruff reports it only in preview
-  (`PLW1514`), at any `target-version`; `python -X warn_default_encoding` reports it at runtime,
-  also on 3.15.
+  (`PLW1514`), and since 0.17.8 only for a target below Python 3.15: with
+  `target-version = "py315"`, or `requires-python = ">=3.15"` and no `target-version`, the selected
+  rule reports nothing (0.17.6 and 0.17.7 report at every target). `python -X warn_default_encoding`
+  reports it at runtime, also on 3.15.
 - `hash()` of a `str` differs between processes. Do not persist it, send it to another process,
   or rely on the iteration order of a `set` of strings; use `hashlib` and `sorted`.
 - `json.dumps` turns non-string keys into strings (`{1: "a"}` comes back as `{"1": "a"}`) and
@@ -282,7 +285,7 @@ def transaction(conn: Connection) -> Generator[Connection]:
 - Agent reads a flag with `bool(os.environ.get("DEBUG"))` - `"false"` and `"0"` are `True`.
 - Agent stores money in `float` - sums drift and `round` rounds half to even.
 - Agent uses `datetime.now()` for a stored timestamp - a naive value in the server's local time.
-- Agent opens a text file without `encoding=` - with UTF-8 mode off (the default before Python 3.15), it reads with the locale's encoding and breaks on Windows or under a non-UTF-8 locale.
+- Agent opens a text file without `encoding=` - with UTF-8 mode off (the default before Python 3.15), it reads with the locale's encoding and breaks on Windows or under a non-UTF-8 locale; ruff `PLW1514` (preview) is silent at a `py315` target since 0.17.8.
 - Agent catches `Exception` and logs "failed" - the cause and the traceback are gone; use `logger.exception` or re-raise.
 - Agent validates input with `assert` - the check disappears under `-O`.
 - Agent runs `subprocess.run(cmd)` and continues - a failed command goes unnoticed without `check=True`.

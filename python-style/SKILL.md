@@ -28,18 +28,20 @@ Verified 2026-10-01 by running code on these versions, extended 2026-10-13, 2026
 re-verified 2026-10-26 on ruff 0.17.2, mypy 2.4.0, ty 0.0.92 (pytest 9.1.1, Python 3.14.0), and
 re-verified 2026-12-03 on Python 3.15.2 (3.14.0 and 3.14.10 for comparison), ruff 0.17.6 (0.16.10 and
 0.17.2 for comparison), mypy 2.4.1, ty 1.0.0 (0.0.92 for comparison), pyright 1.1.414 and pytest 9.2.0,
-and extended 2026-12-04 on pytest-xdist 3.8.0 and 3.9.0 (pytest 9.1.1 for comparison), pip 26.3 and uv
-0.13.12, with every ty statement re-run on ty 1.1.0 (no change from 1.0.0).
-Version-bound statements are tagged `(Python 3.15)`, `(ruff 0.17)`, `(mypy 2.4)`, `(pytest 9.2)`,
-`(ty 1.0 and 1.1)` or `(pyright 1.1.414)`.
+extended 2026-12-04 on pytest-xdist 3.8.0 and 3.9.0 (pytest 9.1.1 for comparison), pip 26.3 and uv
+0.13.12, with every ty statement re-run on ty 1.1.0 (no change from 1.0.0), and
+re-verified 2026-12-23 on Python 3.15.3, ruff 0.17.8 (0.17.6 and 0.17.7 for comparison), mypy 2.5.0
+(2.4.1 for comparison), ty 1.5.0 (1.0.0 to 1.4.0 for comparison), pip 26.3.1 and uv 0.14.0.
+Version-bound statements are tagged `(Python 3.15)`, `(ruff 0.17)`, `(mypy 2.5)`, `(pytest 9.2)`,
+`(ty 1.0 to 1.5)` or `(pyright 1.1.414)`.
 
 | Component | Baseline | Notes |
 |---|---|---|
 | Python | 3.15 | UTF-8 default encoding (PEP 686) and `lazy` imports (PEP 810) since 3.15; lazy annotations (PEP 649) and `except A, B:` without parentheses since 3.14; inline type parameters (PEP 695) since 3.12 |
-| ruff | 0.17 | Linter and formatter; `B909`, `PLW1514`, `RUF075` and `UP052` are still preview rules |
-| mypy | 2.4 | `strict = true`; no implicit `Optional` |
+| ruff | 0.17 | Linter and formatter; `B909`, `PLW1514`, `RUF075` and `UP052` are still preview rules; `PLW1514` reports nothing at a `py315` target since 0.17.8 |
+| mypy | 2.5 | `strict = true`; no implicit `Optional`; 2.5 reports more on lists that mix `Any` with another type |
 | pytest | 9.2 | The testing reference; `unittest.mock` from the standard library |
-| ty, pyright | 1.1, 1.1.414 | Only where a project uses them instead of mypy; they report less by default |
+| ty, pyright | 1.5, 1.1.414 | Only where a project uses them instead of mypy; they report less by default |
 
 The project's own configuration wins. Read `pyproject.toml` (or `ruff.toml`, `mypy.ini`,
 `setup.cfg`) and the root `AGENTS.md`/`CLAUDE.md` first, and check `python --version` of the
@@ -157,4 +159,4 @@ When bumping the target versions: update the table above, then grep this directo
 `pyright 1.`, `typeshed`, `preview`,
 `PEP 6`, `PEP 7` and `PEP 8`, and re-run each tagged statement. Rule codes change status between
 ruff releases (preview to stable, renames, the default rule set); re-run the pitfall-to-rule
-mapping in `reference/idioms.md`. ty 1.0 renamed rules too.
+mapping in `reference/idioms.md`. ty renames rules too (1.0, 1.4).
