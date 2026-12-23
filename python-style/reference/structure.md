@@ -114,6 +114,39 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
+- A script piped into `head` fails when the reader closes before all output fits the pipe: a
+  `BrokenPipeError` traceback, then `Exception ignored while flushing sys.stdout` and exit code 120
+  (Python 3.14 and 3.15). A few lines usually pass, so a quick check misses it. Catching the error
+  alone still ends in 120; flush inside the `try` and point stdout at `os.devnull`:
+
+```python
+import os
+import sys
+
+
+def main() -> int:
+    for number in range(100_000):
+        sys.stdout.write(f"line {number}\n")
+    return 0
+
+
+def run() -> int:
+    try:
+        code = main()
+        sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())
+```
+
+  Handle a socket's `BrokenPipeError` inside `main()`, or it ends here without a message. `SIG_DFL`
+  for `SIGPIPE` is shorter, but a write to a closed socket or an exited child then kills the process
+  too. With `pipefail` the pipeline fails in every variant (120, 1, 141). **Nothing** reports it.
 - A circular import shows up as `ImportError: cannot import name 'f' from 'a'` or as an
   `AttributeError` on a partially initialised module. Fix the structure (move the shared piece
   to a third module); do not paper over it with function-level imports everywhere.
@@ -297,6 +330,7 @@ enable_error_code = ["ignore-without-code", "deprecated"]
 - Agent adds a positional `bool` parameter - call sites read `f(x, True, False)`.
 - Agent reads configuration or opens a connection at module level - importing the module in a test has side effects or fails.
 - Agent writes a script without the `__main__` guard - importing it runs it.
+- Agent catches `BrokenPipeError` around `main()` without flushing inside the `try` and redirecting stdout to `os.devnull` - `script | head` still prints `Exception ignored` and exits 120.
 - Agent fixes a circular import with scattered function-level imports - the cycle is still there.
 - Agent logs with an f-string - formatted even when the level is off, and ruff `G004` fails.
 - Agent uses `logger.error` in an `except` block - no traceback in the log.
