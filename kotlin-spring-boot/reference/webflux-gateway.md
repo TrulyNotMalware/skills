@@ -4,7 +4,10 @@ Reactive request pipelines in Kotlin: `WebFilter`s, Spring Cloud Gateway (Server
 and route filters, coroutine filters written with `mono { }`, Spring Security on WebFlux, and tests
 that run the real filter chain. Measured on Boot 4.2.0, Spring Cloud 2026.0.0 (Gateway Server
 WebFlux 5.1.0), Spring Security 7.2.0, Reactor 3.9.0, kotlinx-coroutines 1.11.0, Kotlin 2.5.0 and
-Kotest 6.2.7 (verified 2026-12-03). An earlier run on Boot 4.1.0, Spring Cloud 2025.1.2 (Gateway
+Kotest 6.2.7 (verified 2026-12-03). Filter order, double subscription, timeouts, threads, raw paths, CORS, the
+settings table and the JWT rules gave the same results on Boot 4.2.1, Spring Cloud 2026.0.1 (Gateway
+5.1.1), Security 7.2.1 and Reactor 3.9.1; what changed is in
+[Run Gateway 5.1.1 or later](#run-gateway-511-or-later). An earlier run on Boot 4.1.0, Spring Cloud 2025.1.2 (Gateway
 5.0.2) and Security 7.1.0 agreed wherever both measured the same case, except where a statement names
 both versions; statements marked "not re-run" keep that earlier measurement. Servlet-side security
 (filter chains, webhook filters) is in [security](security.md); coroutine rules that apply everywhere
@@ -14,8 +17,10 @@ Contents: [Where each filter runs](#where-each-filter-runs) ·
 [Call the rest of the chain once](#call-the-rest-of-the-chain-once) ·
 [Coroutine filters: keep the downstream call outside timeouts and catches](#coroutine-filters-keep-the-downstream-call-outside-timeouts-and-catches) ·
 [Gateway defaults that fail quietly](#gateway-defaults-that-fail-quietly) ·
+[Run Gateway 5.1.1 or later](#run-gateway-511-or-later) ·
 [Raw and decoded paths](#raw-and-decoded-paths) · [CORS with a security chain](#cors-with-a-security-chain) ·
 [Reactive security defaults and JWT](#reactive-security-defaults-and-jwt) ·
+[Redisson from reactive code](#redisson-from-reactive-code) ·
 [Testing the real chain](#testing-the-real-chain) · [Gotchas](#gotchas)
 
 ## Where each filter runs
@@ -145,7 +150,7 @@ override fun filter(exchange: ServerWebExchange, chain: GatewayFilterChain): Mon
   ([coroutines](coroutines.md#dispatchers-and-blocking-code)). With Spring Security in front, that
   thread is often not the Netty event loop: a `getSession()` that has to create a session continues
   on Reactor's `parallel` threads (`InMemoryWebSessionStore` creates it on `boundedElastic` and
-  publishes on `parallel`, from source). Threads measured (Security 7.2.0) in a gateway filter that
+  publishes on `parallel`, from source). Threads measured (Security 7.2.0 and 7.2.1) in a gateway filter that
   reads `ReactiveSecurityContextHolder`, or committing the 401, without a session cookie (a stateless
   gateway never sets one):
 
@@ -170,7 +175,7 @@ override fun filter(exchange: ServerWebExchange, chain: GatewayFilterChain): Mon
 
 ## Gateway defaults that fail quietly
 
-Gateway Server WebFlux 5.1.0 (5.0.2 behaved the same except where a row names both), measured over
+Gateway Server WebFlux 5.1.0 and 5.1.1 (5.0.2 behaved the same except where a row names both), measured over
 real sockets:
 
 | Setting | Default behaviour |
@@ -178,11 +183,40 @@ real sockets:
 | Property prefix | Only `spring.cloud.gateway.server.webflux.*` is bound. Routes, `globalcors` or `httpclient` under the old `spring.cloud.gateway.*` are ignored without a warning: no routes, every request 404 |
 | `CircuitBreaker` route filter (Resilience4j) | Adds a **1 s** time limiter: a slower backend gets **504** at about 1 s and the backend call is cancelled. Raise it per breaker: `resilience4j.timelimiter.instances.<name>.timeout-duration` |
 | `httpclient.response-timeout` | Unset: no gateway-level timeout at all (a 10 s backend still answered 200). Set it, globally or per route (`response-timeout` metadata) |
-| `trusted-proxies` | Unset: the backend receives **no** `X-Forwarded-*`/`Forwarded` headers, and client-sent ones are stripped. Set: the gateway adds its own for the immediate peer. When the peer does not match the regex, client-sent ones are stripped (5.1.0 still adds its own then; 5.0 added none, from the release notes). When it matches, client-sent `X-Forwarded-Host`/`-Proto`/`-Port`/`-Prefix` are **kept and appended to**. Of a client-sent `X-Forwarded-For`, 5.1.0 keeps each comma-separated entry that matches the regex (`1.2.3.4, 10.4.5.6` with a `127\.0\.0\.1\|10\.\d+\.\d+\.\d+` (peer and entries) pattern arrives as `10.4.5.6,<peer>`; the regex must match the whole address, so `10\.` alone matches nothing); 5.0.2 dropped the whole header unless its whole value matched. A `Forwarded` element survives only when its `for` matches, its `host` and `proto` kept as sent; an element without `for` is always dropped. A real client IP added by an upstream proxy outside the regex is lost, while forged values inside it survive. `.*` keeps every `X-Forwarded-For` entry (`<client value>,<peer>`) and every `Forwarded` element that has a `for`. Use a narrow regex, and do not let backends trust the leftmost entry |
+| `trusted-proxies` | Unset: the backend receives **no** `X-Forwarded-*`/`Forwarded` headers, and client-sent ones are stripped. Set: the gateway adds its own for the immediate peer. When the peer does not match the regex, client-sent ones are stripped (5.1 still adds its own then; 5.0 added none, from the release notes). When it matches, client-sent `X-Forwarded-Host`/`-Proto`/`-Port`/`-Prefix` are **kept and appended to**. Of a client-sent `X-Forwarded-For`, 5.1 keeps each comma-separated entry that matches the regex (`1.2.3.4, 10.4.5.6` with a `127\.0\.0\.1\|10\.\d+\.\d+\.\d+` (peer and entries) pattern arrives as `10.4.5.6,<peer>`; the regex must match the whole address, so `10\.` alone matches nothing); 5.0.2 dropped the whole header unless its whole value matched. A `Forwarded` element survives only when its `for` matches, its `host` and `proto` kept as sent; an element without `for` is always dropped. A real client IP added by an upstream proxy outside the regex is lost, while forged values inside it survive. `.*` keeps every `X-Forwarded-For` entry (`<client value>,<peer>`) and every `Forwarded` element that has a `for`. Use a narrow regex, and do not let backends trust the leftmost entry |
 
 The starter is `spring-cloud-starter-gateway-server-webflux`; the client IP for per-IP limits comes
 from a `RemoteAddressResolver` such as `XForwardedRemoteAddressResolver.maxTrustedIndex(n)`, which
 counts trusted hops from the right (from the Javadoc, not run).
+
+### Run Gateway 5.1.1 or later
+
+Boot does not manage the Gateway: raise `spring-cloud-dependencies` to 2026.0.1 as well as Boot. Each point
+was run on 5.1.0 and 5.1.1 over real sockets:
+
+- **`trusted-proxies` set to a non-blank regex** (CVE-2026-59461, fixed in 5.1.1). With
+  `spring.cloud.gateway.server.webflux.forwarded.enabled` at its default `true`, a client of 5.1.0 could add its
+  own parameters to the `Forwarded` header the gateway sends, whether or not the peer matched the regex. An MVC
+  backend that reads `Forwarded` then took a client-chosen address as `remoteAddr`; one on the default
+  `X-Forwarded-*` naming did not. Backend settings: [security](security.md#client-address-behind-a-proxy).
+  If no backend reads `Forwarded`, `forwarded.enabled=false` stops sending
+  it: `X-Forwarded-For` still arrives, and a backend on `naming=rfc7239` then sees the gateway's address.
+- **`LocalResponseCache`, route filter or global** (CVE-2026-123901, fixed in 5.1.1). The key is the route, the
+  URI, `Authorization`, the cookies and the headers named in `Vary`, so clients that send neither a cookie nor
+  `Authorization` share one entry. On 5.1.0 the second client also received the first one's `Set-Cookie`,
+  with or without `Vary: Cookie`. 5.1.1 does not store a response that has `Set-Cookie`: a route whose
+  upstream sets a cookie on every response is **never cached**, without a warning.
+  `Cache-Control: private` and `no-store` keep a response out of the cache; `no-cache` and `max-age=0` do not.
+  When an API key or another header selects the response, the upstream has to name it in `Vary`.
+- **`modifyResponseBody` on a gzip response** (CVE-2026-59487, fixed in 5.1.1). 5.1.0 inflated the whole body
+  before checking its size and could run out of memory; 5.1.1 stops at
+  `spring.http.codecs.max-in-memory-size` (default 256 KB) and answers 500. A valid body above that limit
+  gets 500 on both versions, so raise the property for larger ones. A `ByteArray` input is not inflated: the function
+  receives the gzip bytes.
+- **Beans in route arguments.** `#{@bean}` works in the default restrictive mode; `#{@bean.property}` needs
+  `spring.cloud.gateway.server.webflux.restrictive-property-accessor.enabled=false`. With restrictive mode off,
+  5.1.1 refuses both forms at startup unless a `Predicate<String>` bean named
+  `gatewaySpelBeanAccessPredicate` accepts the bean name; 5.1.0 had no such check.
 
 ## Raw and decoded paths
 
@@ -296,12 +330,12 @@ Imports: `org.springframework.cloud.gateway.event.RefreshRoutesResultEvent`,
 The `@Bean` alone already does it: the reactive chain's CORS support is on unless the chain calls
 `cors { disable() }`, and without a `configurationSource` it uses the `CorsConfigurationSource` bean
 (`ServerHttpSecurity.CorsSpec`, from source). A chain with no `cors { }` and `GlobalCorsSource` as a
-bean answered like the one above, refresh included (Security 7.2.0). The flip side: a
+bean answered like the one above, refresh included (Security 7.2.0 and 7.2.1). The flip side: a
 `CorsConfigurationSource` bean declared for any other purpose is applied by the security chain too.
 
 ## Reactive security defaults and JWT
 
-Measured on Spring Security 7.2.0 (and earlier on 7.1.0, same results) with `oauth2ResourceServer { jwt { } }`:
+Measured on Spring Security 7.2.1 (and earlier on 7.1.0 and 7.2.0, same results) with `oauth2ResourceServer { jwt { } }`:
 
 - **CSRF is on unless you disable it.** Requests that carry a bearer token skip it, so authenticated
   calls work, but a token-less `POST` to a `permitAll` route (login, token refresh, a webhook) gets
@@ -312,7 +346,7 @@ Measured on Spring Security 7.2.0 (and earlier on 7.1.0, same results) with `oau
   **401** `invalid_token`. Only a request without a bearer token passes. Clients must not attach a
   stale token to login or refresh calls (or give those paths a chain without `oauth2ResourceServer`).
 - **A decoder you build yourself checks neither `iss` nor `aud`.** Besides the signature, its default
-  validator (`JwtValidators.createDefault()`, Security 7.2.0) checks only `exp`/`nbf` (60 s clock
+  validator (`JwtValidators.createDefault()`, Security 7.2) checks only `exp`/`nbf` (60 s clock
   skew: expired 30 s ago passes, 90 s ago fails; a token without `exp` never expires), a `typ` header of `JWT` or none, and the
   client-certificate thumbprint of a token bound with `cnf.x5t#S256` (401 when the request has no
   client certificate).
@@ -361,12 +395,26 @@ Measured on Spring Security 7.2.0 (and earlier on 7.1.0, same results) with `oau
   (`spring-boot-starter-webclient`); the gateway starter alone does not bring it, so require it or
   build one with `WebClient.builder()`. A fetch that times out fails the request with 500 ("Could not
   obtain the keys" in the log), on a `permitAll` route too when the request carries a bearer token.
-- **Unknown `kid` refetches every time** (Spring Security 7.2.0: 5 tokens with random `kid`s made 5
+- **Unknown `kid` refetches every time** (Spring Security 7.2.0 and 7.2.1: 5 tokens with random `kid`s made 5
   JWK-set requests, with Boot's decoder and with a hand-built one; `ReactiveRemoteJWKSource.get` re-downloads the set whenever the cached one has no
   matching key, with no cooldown). Tokens carrying a valid `iss` and random `kid`s make one JWK-set request each,
   and a rate limiter written as a `GlobalFilter` never sees them (they fail in stage 1). Limit before
   authentication (a `WebFilter` ordered before `-100`) or supply a JWK source with a refresh cooldown
   (`NimbusReactiveJwtDecoder.withJwkSource`) where that matters.
+
+## Redisson from reactive code
+
+For projects that use Redisson (4.8.0 and 4.9.0, run against one Redis 8 node):
+
+- **The reactive key scan ignores `limit`.** `redisson.reactive().keys.getKeys(KeysScanOptions.defaults().pattern("k:*").limit(5))`
+  returned all 50 matching keys; the synchronous `keys` returned 5. Cut the `Flux` with `.take(5)`.
+- **A value the codec cannot decode is not an outage.** With `JsonJackson3Codec`, a value written by
+  another tool made the reactive `get()` fail with Jackson's `StreamReadException` and the synchronous one with a
+  `RedisException` caused by it; a server that was down gave `RedisConnectionException`. Look for
+  `tools.jackson.core.JacksonException` in the cause chain before you report Redis as unavailable. The next
+  command on the same client worked.
+- One such value fails a whole synchronous multi-key read (`buckets.get(...)`) and a whole batch, although
+  the batch's other commands ran: a write in it was applied.
 
 ## Testing the real chain
 
@@ -476,6 +524,10 @@ class GatewayChainSpec : BehaviorSpec() {
 - Agent returns a `Mono` from inside `mono { }` instead of awaiting it - `.then()` drops the value, so that `Mono` is never subscribed and its body is never written.
 - Agent stubs `GatewayFilterChain` with a counter on calls - a Mono built once and subscribed twice counts once; count inside `Mono.defer`.
 - Agent splits one list element between `@SpringBootTest(properties)` and `@DynamicPropertySource` - the list binds from one source and the element loses fields.
+- Agent raises Boot and expects the Gateway fixes with it - Spring Cloud has its own BOM; raise `spring-cloud-dependencies` too and check the resolved Gateway version.
+- Agent enables `LocalResponseCache` on a route whose upstream sets cookies - Gateway 5.1.0 hands one client's cookie to the next, 5.1.1 never caches the route; strip the cookie upstream only if the response is the same for every caller (or `Vary` names the header that selects it), otherwise leave the route uncached.
+- Agent passes `limit` to Redisson's reactive `getKeys` - it is ignored and every match is returned; use `take(n)`.
+- Agent treats every Redisson exception as "Redis is down" - an undecodable value fails too; check the cause chain for `JacksonException`.
 
 ## Official sources
 
