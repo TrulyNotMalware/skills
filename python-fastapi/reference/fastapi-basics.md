@@ -1,6 +1,6 @@
 # FastAPI basics: app, dependencies, routing, threads
 
-Applies to FastAPI 0.165 on Starlette 1.10 and Python 3.15. Statements tagged with a version were
+Applies to FastAPI 0.168 on Starlette 1.11 and Python 3.15. Statements tagged with a version were
 observed on that version; re-check them when the project is on an older release.
 
 Contents: [Application and lifespan](#application-and-lifespan) · [Dependencies](#dependencies) ·
@@ -36,8 +36,8 @@ def create_app() -> FastAPI:
     return app
 ```
 
-- Create long-lived resources (HTTP clients, engines, pools, producers) once in `lifespan` and
-  release them after the `yield`. A dict yielded by `lifespan` is copied into `request.state` for
+- Create long-lived resources (HTTP clients, engines, pools, producers) once in `lifespan`, or in a
+  [lifespan dependency](#lifespan-dependencies), and release them after the `yield`. A dict yielded by `lifespan` is copied into `request.state` for
   every request. The copy is **shallow**: reassigning `request.state.n` affects only that request,
   while mutating a yielded list or dict changes it for all requests. Values set with
   `app.state.x = ...` are a separate object and are read as `request.app.state.x`, not
@@ -46,14 +46,15 @@ def create_app() -> FastAPI:
   lifespan in its own task). Keep startup values in the lifespan state.
 - The lifespan of an application attached with `app.mount("/child", child)` does **not** run when
   the parent starts; the child's routes answer while its startup code never ran. Initialize the
-  child's resources from the parent's `lifespan`. `include_router` has no such issue, because a
+  child's resources from the parent's `lifespan` (the state it yields is on the child's
+  `request.state` too). `include_router` has no such issue, because a
   router has no application of its own.
 - **`lifespan` and `@app.on_event` do not combine.** When `lifespan=` is passed, handlers registered
   with `@app.on_event("startup")`/`("shutdown")` are never called, with no error or warning about
-  it (FastAPI 0.165). Handlers registered on an included `APIRouter` (`@router.on_event`) still
+  it (FastAPI 0.168). Handlers registered on an included `APIRouter` (`@router.on_event`) still
   run, so a half-migrated application runs some of its startup code and not the rest. Without
   `lifespan`, `@app.on_event` handlers run once, but `@router.on_event` handlers of an included
-  router run **twice** per startup and shutdown (FastAPI 0.165). The deprecation warning is
+  router run **twice** per startup and shutdown (FastAPI 0.168). The deprecation warning is
   visible under pytest but not in the log of `uvicorn module:app`. Move every handler into
   `lifespan` when migrating.
 - Lifespan runs once **per process**. With several workers, each worker has its own clients, caches
@@ -71,6 +72,56 @@ def create_app() -> FastAPI:
   `asgi = CORSMiddleware(app, allow_origins=[...])` and serve `asgi`. The wrapper is not a
   `FastAPI` object; keep using the inner `app` for `dependency_overrides`, `app.state` and
   `include_router`.
+
+### Lifespan dependencies
+
+From FastAPI 0.166, `scope="lifespan"` runs a dependency once per process at startup, gives every
+request the same object, and runs its exit code at shutdown, after in-flight requests and
+background tasks have finished:
+
+```python
+from collections.abc import AsyncGenerator
+from typing import Annotated
+
+import httpx
+from fastapi import Depends, FastAPI
+
+
+async def get_http() -> AsyncGenerator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(timeout=10.0) as http:
+        yield http
+
+
+HttpDep = Annotated[httpx.AsyncClient, Depends(get_http, scope="lifespan")]
+app = FastAPI()
+
+
+@app.get("/ping")
+async def ping(http: HttpDep) -> dict[str, bool]:
+    return {"closed": http.is_closed}
+```
+
+- **FastAPI 0.165 accepts `scope="lifespan"` and ignores it**: the dependency runs per request, a new
+  client each time, with no error. Raise the project's lower bound to `fastapi>=0.166` with the
+  first use.
+- The scope belongs to the declaration, not to the function. One route that says
+  `Depends(get_http)` without the scope gets its own client on every request, next to the shared
+  one. Use the alias everywhere.
+- An override set **after** startup (inside `with TestClient(app)`) is ignored and the real object
+  stays in use; without a running lifespan even an overridden one fails
+  ([testing](testing.md#dependency-overrides)).
+- Its inputs must be lifespan dependencies too. A `Request`, a query parameter or a settings
+  dependency with the default scope raises `DependencyScopeError` where the route is declared.
+  Request- and function-scoped dependencies can take a lifespan one.
+- It starts before the `lifespan=` startup code and closes after its shutdown code, so it cannot
+  use what `lifespan=` creates. It also works next to `@app.on_event`.
+- These fail only when a request arrives, with `DependencyScopeError` (`500`): a lifespan dependency in
+  an application attached with `app.mount()` (also when the parent declares the same one, and when the
+  parent's `lifespan` enters the child's and yields its state while the parent has a lifespan
+  dependency of its own; use `include_router`); one first used by a route added after startup; and all of them after `app.router.lifespan_context` was
+  replaced by a context manager that does not enter the original one **and yield its state**.
+- `max_concurrency` on a lifespan dependency does not limit requests: with a limit of 1, five
+  handlers held the object at once (FastAPI 0.168.4).
 
 ## Dependencies
 
@@ -103,6 +154,10 @@ async def me(user: CurrentUser) -> dict[str, str]:
   again for that parameter. The cache key includes the scope: the same `yield` dependency declared
   once with the default scope and once with `scope="function"` runs twice and yields two objects.
   The same holds for `Security(dep, scopes=[...])` with different scope lists.
+- `dependencies=[CurrentUser]` with an `Annotated` alias works from FastAPI 0.167 on routes, routers,
+  `include_router` and `FastAPI(...)`. Up to 0.166 it is an `AttributeError` at import, except in
+  `include_router(..., dependencies=[...])`, where the app starts and every request is a `500`; write
+  `Depends(current_user)` there. Up to 0.166 `use_cache=False` inside `dependencies=[...]` is ignored.
 - `async def` dependencies run on the event loop; plain `def` dependencies run in the threadpool,
   also when the route itself is `async def`. Keep dependencies that do no blocking I/O `async def`.
 - Things read at import time (`settings = get_settings()` at module level, a module-level client)
@@ -112,16 +167,20 @@ async def me(user: CurrentUser) -> dict[str, str]:
   declared inline in two routes with `max_concurrency=1` ran in both at once, while two routes
   sharing one `Annotated` alias ran one after the other. A `yield` dependency holds its slot until
   its exit code has run, so a request that declares the same limited `yield` dependency twice with
-  `use_cache=False` and a limit of 1 waits for itself: no response after 4 s (FastAPI 0.165).
+  `use_cache=False` and a limit of 1 waits for itself: no response after 4 s (FastAPI 0.168).
   The slot is taken only after the limited dependency's own sub-dependencies have run: with
   `max_concurrency=1` on a dependency that takes a `yield` session dependency, five concurrent
-  requests opened five sessions at once and queued for the slot holding them (FastAPI 0.165.1,
-  asyncio and uvloop). Put the limit on the dependency that acquires the resource.
+  requests opened five sessions at once and queued for the slot holding them (FastAPI 0.165.1 on
+  asyncio and uvloop, 0.168.4 on asyncio). Put the limit on the dependency that acquires the resource.
+  With `from __future__ import annotations`, up to FastAPI 0.168.2, an inline
+  `Annotated[..., Depends(dep, max_concurrency=1)]` on a sub-dependency gave each route using it a limit
+  of its own, and on a dependency override it limited nothing (4 of 4 at once). A module-level alias
+  was not affected.
 
 ### Dependencies with `yield`
 
 Code after the `yield` runs **after the response has been sent and after background tasks**
-(default `scope="request"`, FastAPI 0.165):
+(default `scope="request"`, FastAPI 0.168):
 
 ```text
 dependency enter -> handler returns -> response sent -> background tasks -> dependency exit
@@ -149,10 +208,15 @@ Consequences:
   with `database is locked` after 5 s until then. A body that calls `await session.commit()` itself
   persists and returns the connection (SQLAlchemy 2.1, aiosqlite).
 - A default-scope dependency with `yield` cannot depend on a `scope="function"` one: the route
-  definition raises `DependencyScopeError` (FastAPI 0.165). A plain dependency without `yield` (a
+  definition raises `DependencyScopeError` (FastAPI 0.168). A plain dependency without `yield` (a
   repository factory) can, and the check does not look through it: a request-scoped `yield`
   dependency that reaches the function-scoped session that way starts fine, and its exit code runs
   after the session is already closed.
+- A function decorated with `@contextmanager` or `@asynccontextmanager` works as a dependency from
+  FastAPI 0.168.0, like the undecorated generator. Up to 0.167 the app starts and every request is a
+  `500` (`TypeError: '_AsyncGeneratorContextManager' object is not an async iterator`). A plain function
+  that **returns** a context manager is not entered on any version: the handler receives the
+  unopened object.
 - With the default scope the resource is still open during background tasks and while a
   `StreamingResponse` body is generated. A long stream therefore holds its database connection for
   the whole stream.
@@ -200,7 +264,9 @@ Session and transaction rules are in [sqlalchemy-async](sqlalchemy-async.md#tran
   `CancelledError`. With the session opened by `async with SessionLocal()` as above, closing already
   rolls back an uncommitted transaction and returns the connection on every exit: after an
   `HTTPException(409)` that followed a flush, and after such a deadline, the row was absent, no
-  connection stayed checked out and the next writer was not blocked (SQLAlchemy 2.1, aiosqlite). An
+  connection stayed checked out and the next writer was not blocked (SQLAlchemy 2.1, aiosqlite; up to
+  2.1.9 a cancellation that cut a running statement left the SQLite file locked until garbage
+  collection). An
   added `except Exception: await session.rollback(); raise` changes nothing there, and it does not
   run for the middleware deadline. An `asyncio.timeout` inside the handler arrives as `TimeoutError`
   and does run it, with the same result. Without the `async with`, close
@@ -208,11 +274,11 @@ Session and transaction rules are in [sqlalchemy-async](sqlalchemy-async.md#tran
 - A request deadline does not bound the exit code. From FastAPI 0.162.7 the code after `yield` is
   shielded from a cancellation that arrived before it started: with a 0.5 s deadline in middleware
   that fires while the handler runs and an exit code that awaits 2 s, the deadline's `504` left
-  after 2.5 s, under `asyncio.timeout` and AnyIO `move_on_after` alike (FastAPI 0.165, asyncio and
+  after 2.5 s, under `asyncio.timeout` and an AnyIO deadline alike (FastAPI 0.168, asyncio and
   uvloop; on 0.162.0 the AnyIO deadline cut the exit code at 0.5 s with `CancelledError`). A
-  deadline that fires while the exit code already runs differs by kind: AnyIO `move_on_after` still
+  deadline that fires while the exit code already runs differs by kind: the AnyIO deadline still
   waits for it, but `asyncio.timeout` cancels it there (`CancelledError` in the exit code, response
-  at the deadline; FastAPI 0.165, both loops). A `def` dependency with `yield` now sees `CancelledError` there instead of
+  at the deadline; FastAPI 0.168, both loops). A `def` dependency with `yield` now sees `CancelledError` there instead of
   `GeneratorExit`. Keep exit code short.
 
 ## Routing
@@ -225,6 +291,14 @@ Session and transaction rules are in [sqlalchemy-async](sqlalchemy-async.md#tran
   follow redirects fail. Pick one style for the whole API. With a router prefix, use an empty path for the collection:
   `APIRouter(prefix="/users")` + `@router.get("")` serves `/users`.
 - `FastAPI(redirect_slashes=False)` turns the redirect into a `404`.
+- Up to Starlette 1.11.0 a request for `/admin%0A` matches the route `/admin`, while a middleware that
+  compares `scope["path"] == "/admin"` sees `"/admin\n"` and lets it through (`request.url.path` drops
+  the newline and still matched); from 1.11.1 it is a `404`. Put access checks in dependencies of the
+  route, not in path comparisons.
+- Two parameters in one segment match greedily from the left: `/{item_id}-{slug}` with `item_id: int`
+  answers `422` for `/42-my-first-post` (`item_id` is `"42-my-first"`). Write `/{item_id:int}-{slug}`.
+  From Starlette 1.11.2 the later parameter cannot contain the separator when both are plain: `/foo-bar-`
+  on `/{a}-{b}` is a `404` (up to 1.11.1 `b` was `"bar-"`).
 - Collection-typed parameters are query parameters only when declared with `Query()`.
   `tags: list[str] = []` on a `GET` handler is treated as a request body: `?tags=a` is ignored and
   the handler receives `[]` with status `200`. The same holds for `set`, `tuple`, `dict` and
@@ -237,7 +311,15 @@ Session and transaction rules are in [sqlalchemy-async](sqlalchemy-async.md#tran
   vs `/items/{item_id}`), which metrics use as a label (a prefix on a parent router that aggregates
   sub-routers is lost either way)
   ([config-observability](config-observability.md#metrics)).
-- `app.frontend("/", directory="dist")` (FastAPI 0.165) serves a built frontend behind all API
+- `app.routes` and `router.routes` are a tree from FastAPI 0.137.0: an included router is one entry
+  without a `path`. A loop that keeps `isinstance(route, APIRoute)` (a permission audit, a test that
+  every route has a guard) then sees only the routes declared on the app itself and passes. Loop
+  over `fastapi.routing.iter_route_contexts(app.routes)` (0.137.2 and later), keep the contexts whose
+  `original_route` is an `APIRoute`, and read `path`, `methods` and `dependant` from the context:
+  `original_route` itself has neither the prefix nor the dependencies given to `include_router`, and
+  the context of a documentation route has no `dependant`. Applications attached with `app.mount()` appear as one
+  `Mount`; list each one separately (FastAPI 0.136.1 to 0.168.4).
+- `app.frontend("/", directory="dist")` (FastAPI 0.168) serves a built frontend behind all API
   routes, with an `index.html` fallback for any unknown `GET` whose `Accept` includes `text/html`.
   A browser opening a mistyped API URL therefore gets `200` and the app page; a client sending
   `application/json` or `*/*` gets `404`. Its default `fallback="auto"` prefers a `404.html` from
@@ -261,8 +343,8 @@ Session and transaction rules are in [sqlalchemy-async](sqlalchemy-async.md#tran
   (return annotation or `response_model=`; not with `response_model=None`): one that mutates is
   applied twice (`"Dr. Dr. Kim"`, a list appended twice), and an invariant check turns a mutated
   instance into a `500`. Field validators and `mode="before"` validators do not run again. Returned
-  dicts and ORM objects are validated (a dict's `after` validator ran once; Pydantic 2.14, FastAPI 0.165).
-- `ORJSONResponse` and `UJSONResponse` are deprecated (FastAPI 0.165); the first response through
+  dicts and ORM objects are validated (a dict's `after` validator ran once; Pydantic 2.14, FastAPI 0.168).
+- `ORJSONResponse` and `UJSONResponse` are deprecated (FastAPI 0.168); the first response through
   one logs a `FastAPIDeprecationWarning`, visible under `uvicorn module:app`. Any non-default
   `response_class` or `default_response_class` also skips FastAPI's direct Pydantic-to-JSON path
   (from source): with a return type, a `NaN` field is `null` by default but a `500` with
@@ -324,7 +406,7 @@ took 1.5 s in total (serialized), `time.sleep` in `def` 0.3 s, `await asyncio.sl
   That includes the handler itself: a context variable set by a `def` dependency is unset in the
   handler that depends on it. Set request context in `async def` dependencies or middleware.
 - A value set inside the handler is not visible to a `BaseHTTPMiddleware` after `call_next`
-  (the handler runs in a separate task; verified on Starlette 1.10). A pure ASGI middleware does see
+  (the handler runs in a separate task; verified on Starlette 1.11). A pure ASGI middleware does see
   it. Prefer pure ASGI middleware when request-scoped context must flow both ways.
 - Background tasks see the context as it was at the end of an `async def` handler. Values set in a
   `def` handler or `def` dependency are not visible to them.
@@ -375,6 +457,10 @@ define models and dependency aliases at module level.
 - Agent catches an exception in a `yield` dependency and does not re-raise - every failure becomes a `500`, including intended 4xx responses.
 - Agent adds a `lifespan` to an app that still has `@app.on_event` handlers - those silently stop running, while `@router.on_event` handlers keep running.
 - Agent tests with `httpx.ASGITransport` or a bare `TestClient(app)` and expects startup state - lifespan does not run; see [testing](testing.md#lifespan-in-tests).
+- Agent uses `Depends(get_client, scope="lifespan")` on FastAPI 0.165 - accepted and ignored; every request opens its own client. Needs 0.166.
+- Agent repeats `Depends(get_client)` without `scope="lifespan"` in one route - that route opens a new client per request; share one alias.
+- Agent compares `scope["path"]` in middleware to protect a route - `/admin%0A` passed the check and still matched the route up to Starlette 1.11.0; check in a dependency.
+- Agent loops over `app.routes` to check or decorate every endpoint - from FastAPI 0.137 routes of included routers are missing; use `iter_route_contexts`.
 - Agent declares `/users/me` below `/users/{user_id}` - `422` instead of the fixed route.
 - Agent mixes `/items` and `/items/` - `307` redirects; clients that do not follow redirects fail.
 - Agent writes `tags: list[str] = []` on a `GET` handler - parsed as a body; the query string is ignored.

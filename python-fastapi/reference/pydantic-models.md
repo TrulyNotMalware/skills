@@ -1,6 +1,6 @@
 # Pydantic models, request bodies, settings
 
-Applies to Pydantic 2.14, pydantic-settings 2.16, FastAPI 0.165. A `BaseModel` validates
+Applies to Pydantic 2.14, pydantic-settings 2.16, FastAPI 0.168. A `BaseModel` validates
 **input on construction** and nothing else unless configured: defaults, later assignments, and
 objects built with `model_construct()` are not checked. `BaseSettings` sets `validate_default=True`,
 so its defaults are validated and its field validators run on them; assignments are still
@@ -18,7 +18,7 @@ Contents: [What is and is not validated](#what-is-and-is-not-validated) ·
 | Situation | Default behavior |
 |---|---|
 | Field default (`n: int = "x"`) on a `BaseModel` | not validated; the instance holds `"x"` (`BaseSettings` validates defaults) |
-| Default of a FastAPI request parameter (`limit: Annotated[int, Query(ge=1)] = 0`) | not validated: an omitted `limit` is `0`, `?limit=0` is `422` (FastAPI 0.148 to 0.165; 0.146 and 0.147 validated it, `422`) |
+| Default of a FastAPI request parameter (`limit: Annotated[int, Query(ge=1)] = 0`) | not validated: an omitted `limit` is `0`, `?limit=0` is `422` (FastAPI 0.148 to 0.168; 0.146 and 0.147 validated it, `422`) |
 | Assignment after creation (`m.n = "x"`) | not validated |
 | Unknown input field (`nmae=` instead of `name=`) | silently dropped (`extra="ignore"`) |
 | `field_validator` on a field that uses its default (`BaseModel`) | does not run |
@@ -74,7 +74,7 @@ class Booking(BaseModel):
 
 - When the project uses SQLModel: a `table=True` model does not validate, neither on construction
   nor as a FastAPI body parameter. `Hero(name=1, age="x")`, and `Hero(age=-5)` without the required
-  `name`, are accepted; a body `{"age": "x"}` reaches the handler with `200` (sqlmodel 0.0.48 and 0.0.50).
+  `name`, are accepted; a body `{"age": "x"}` reaches the handler with `200` (sqlmodel 0.0.48, 0.0.50 and 0.0.51).
   `Hero.model_validate(...)` and non-table models do raise. Declare bodies with a non-table model
   (`HeroCreate`) and build the row with `Hero.model_validate(hero_create)`.
 
@@ -129,6 +129,24 @@ assert changes(ItemUpdate.model_validate({})) == {}
   the new values; unknown keys are accepted too, also with `extra="forbid"`.
 - If `null` is not a valid value for a column, reject it in the update model instead of writing it.
 
+### Storing the output of `exclude_unset`
+
+A JSON column or document that stores `model_dump(exclude_unset=True)` holds only the fields that were
+sent or assigned, so the model's defaults are part of the stored format. Pydantic 2.14, nothing raises:
+
+- A default collection changed in place (`doc.tags.append("x")` on `tags: list[str] = []`) is not in the
+  dump. Assign a new list.
+- Changing a default (`retries: int = 3` to `5`, `unit: str = "mm"` to `"cm"`) changes the meaning of
+  every stored document that omits the key.
+- Renaming a field loses the stored value: the old key is ignored as an unknown one and the new
+  field reads as its default. Accept the old key with `AliasChoices` ([below](#aliases-and-naming))
+  for as long as such documents exist.
+- A version marker with a default (`schema_version: int = 2`) is dropped by the same dump, and a
+  document without it reads back as the current version. Add it to the dict after the dump, and
+  treat a missing marker as the oldest version.
+- Before changing the meaning of a key, use a new name for the new meaning. Dump without
+  `exclude_unset` when the document must keep the values it was created with.
+
 ## Aliases and naming
 
 - With an alias (or `alias_generator=to_camel`) input is accepted **only** under the alias.
@@ -143,6 +161,15 @@ assert changes(ItemUpdate.model_validate({})) == {}
   wrong-typed field is reported under whichever key the client sent, and a missing field still
   under the alias. Tests that assert on `loc` with field names break when an alias generator is
   added.
+- Renaming an input field that has a default breaks old clients without an error: the old key is
+  ignored and the default is used, with `200` (`422` with `extra="forbid"`). Accept both for a while:
+  `full_name: str = Field(default="", validation_alias=AliasChoices("full_name", "name"))`. When both
+  keys arrive the first choice wins (`extra="forbid"` answers `422` for the other), output keeps
+  the field name, and OpenAPI shows only the first choice. List the field name itself as a choice, or
+  set `validate_by_name=True`: without either, `Model(full_name="Kim")` in Python code is ignored too. In a `Header()` parameter or
+  model write the choices with hyphens (`AliasChoices("tenant-id", "org")`): underscores are not
+  converted there, so `"tenant_id"` never matches the header `tenant-id` (Pydantic 2.14, FastAPI
+  0.165 and 0.168).
 - Field-level metadata (`alias`, `default`, `deprecated`) inside **one member** of a union is
   ignored: with `page_size: Annotated[int, Field(alias="pageSize")] | None = None` the field has no
   alias, `{"pageSize": 9}` gives `page_size=None`, and dumps use `page_size`. The only signal is an
@@ -160,7 +187,7 @@ assert changes(ItemUpdate.model_validate({})) == {}
   response with a declared response model; `model_dump(mode="json")` keeps the `nan` float, and a
   `JSONResponse` or plain dict fails with `500`. The `null` needs the default response class: the
   same route answers `500` when it sets `response_class=JSONResponse` or the application sets
-  `default_response_class=JSONResponse` (FastAPI 0.165). To refuse non-finite values use
+  `default_response_class=JSONResponse` (FastAPI 0.168). To refuse non-finite values use
   `Field(allow_inf_nan=False)`; it acts on validation, so a returned instance built without
   validation still sends `null`.
 - A handler that returns a plain `dict` without a response model goes through
@@ -178,7 +205,7 @@ assert changes(ItemUpdate.model_validate({})) == {}
   model (`class Owner[P: Animal](BaseModel)` with `pet: P`, built as `Owner(pet=dog)`;
   `Owner[Animal](pet=dog)` dumps the base again), `SerializeAsAny[Animal]` on the field,
   or `ConfigDict(polymorphic_serialization=True)` on the base; `model_dump(serialize_as_any=True)`
-  fixes one call only (Pydantic 2.14, FastAPI 0.165).
+  fixes one call only (Pydantic 2.14, FastAPI 0.168).
 - `SecretStr` is masked in `repr`, `str`, `model_dump(mode="json")` and `model_dump_json()`
   (`"**********"`); `model_dump()` in Python mode returns the `SecretStr` object itself, which
   `json.dumps` cannot encode. An empty secret dumps as `""`, not as the mask. Reading the value
@@ -191,7 +218,7 @@ assert changes(ItemUpdate.model_validate({})) == {}
   in nested models that do not inherit the base, keep the default format, so one body mixes both.
   Normalize with a type alias instead. The alias below keeps `date-time` in the schema, applies
   inside lists, and sends UTC as `Z`; a `PlainSerializer(..., return_type=str)` alias also keeps
-  the type but drops `format: date-time` (FastAPI 0.165). The alias acts on validation only
+  the type but drops `format: date-time` (FastAPI 0.168). The alias acts on validation only
   (`model_construct()` skips it) and rejects naive datetimes: returning a model built from one is
   a `500`, and naive input is a `422` (`timezone_aware`).
 
@@ -229,24 +256,24 @@ class Event(BaseModel):
   parameter, `Annotated[str, Body()]` expects a bare JSON string (`"n"`), not `{"note": "n"}`.
 - An explicit JSON `null` for a body parameter that has a default but is not nullable is a `422`
   (`int_type`), not the default: `n: Annotated[int, Body(embed=True)] = 5` answers `{"n": null}`
-  with `422` and `{}` with `n=5` (FastAPI 0.155 and 0.165). On 0.146 to 0.150 the `null` fell back to
+  with `422` and `{}` with `n=5` (FastAPI 0.155 and 0.168). On 0.146 to 0.150 the `null` fell back to
   the default, also for `int | None`. Declare `int | None` where clients send `null`.
 - `Annotated[Item, Query()]` reads a model from the query string. From FastAPI 0.160, a model with
   `extra="forbid"` also rejects the other query parameters the same handler declares: with
   `page: int = 1` next to the model, `?limit=1&page=2` answers `422 extra_forbidden` at
-  `loc: ["query", "page"]` (`200` on 0.159; `422` on 0.160 to 0.165). Put every query parameter of
+  `loc: ["query", "page"]` (`200` on 0.159; `422` on 0.160 to 0.168). Put every query parameter of
   the handler on the model, or leave the model at `extra="ignore"`.
 - A `Header()` model with `extra="forbid"` rejects with `422 extra_forbidden` any request that
   carries a header the model does not declare, and real clients always send some: `host`,
-  `connection`, `user-agent` and `accept` count as extra fields (FastAPI 0.143 and 0.165, real
+  `connection`, `user-agent` and `accept` count as extra fields (FastAPI 0.143 and 0.168, real
   uvicorn; a raw request with only the declared `Host` got `200`, adding `User-Agent`, `Accept` or
   `Connection` got `422`, and curl got `422`). A `Cookie()` model with
-  `extra="forbid"` answers `422` as soon as the client sends any other cookie (0.159 to 0.165).
+  `extra="forbid"` answers `422` as soon as the client sends any other cookie (0.159 to 0.168).
   Leave header and cookie models at the default `extra="ignore"`.
 - A JSON body is parsed only when the request has a JSON content type (`application/json`, any
   `application/*+json`). With no `Content-Type`, `text/plain` or `text/json`, the request fails
   with `422` (`model_attributes_type`, "Input should be a valid dictionary or object to extract
-  fields from"), which looks like a validation problem of the payload (FastAPI 0.165).
+  fields from"), which looks like a validation problem of the payload (FastAPI 0.168).
 - JSON literals `NaN`, `Infinity` or `1e999` sent by a client for a field that rejects them (an
   `int`, a `str`) crash the `422` handler itself (the error's `input` is not JSON-serializable): the client gets `500`.
 
@@ -256,10 +283,10 @@ class Event(BaseModel):
   (`name=`) counts as missing: a required `str` answers `422 missing` (urlencoded and multipart
   alike), a field with a default gets the default and is left out of `model_fields_set` (a
   `str | None` is `None` only when `None` is its default; without a default it is `422 missing`). Empty strings inside a `list[str]` field are kept (`tags=&tags=a`
-  gives `["", "a"]`) (FastAPI 0.150 and 0.165; 0.147 kept `""` in a form model).
+  gives `["", "a"]`) (FastAPI 0.150 and 0.168; 0.147 kept `""` in a form model).
 - A browser sends nothing for an unchecked checkbox. A form `bool` without a default is then a
   `422`, and `bool = True` can never be switched off: unchecked and checked both arrive as `True`.
-  Declare checkboxes `bool = False` (FastAPI 0.162 and 0.165). FastAPI 0.147, 0.150, 0.155 and
+  Declare checkboxes `bool = False` (FastAPI 0.162 and 0.168). FastAPI 0.147, 0.150, 0.155 and
   0.161 turned every omitted form `bool` into `False` instead, required ones and those defaulting
   to `True` or `None` included; 0.146 and 0.162 apply the default.
 - Form parsing has its own size and count limits, separate from `max_body_size`
@@ -268,12 +295,12 @@ class Event(BaseModel):
   when the request carries none of its fields; one field sent makes the others required
   (`?status=a` is `422 missing` for `limit`). An optional `Header()` model with `extra="allow"` is
   never `None`: every request has headers (`host`, `user-agent`), and they all land in it; without
-  `extra="allow"` it is `None` until one of its fields is sent (FastAPI 0.161 and 0.165. On
+  `extra="allow"` it is `None` until one of its fields is sent (FastAPI 0.161 and 0.168. On
   0.146 to 0.155 an optional query model fails with `AssertionError` where the route is declared, and an optional
   `Header()` model is accepted but stays `None` even when its header is sent).
 - Two parameter models of one handler that declare the same field name both read it, each with its
   own type: `?limit=5` gives `5` to an `int` field and `"5"` to a `str` field, and `?limit=x` fails
-  only the `int` one (FastAPI 0.161 and 0.165).
+  only the `int` one (FastAPI 0.161 and 0.168).
 
 ## Settings
 
@@ -343,7 +370,7 @@ class Settings(BaseSettings):
   FastAPI upstream answers `404`. A URL with a path (`.../base`) gets no slash, so the same
   f-string works there. Pass the URL as `httpx.AsyncClient(base_url=str(url))` and request
   relative paths; `"/v1/items"` and `"v1/items"` both resolved correctly for both URL shapes
-  (httpx 0.28).
+  (httpx 0.28 and 0.29, httpx2 2.18).
 - Nested models are filled through the delimiter: `APP_POOL__SIZE=9`. A nested variable replaces
   the **whole** default object, not one field: with `pool: Pool = Pool(enabled=True)`,
   `APP_POOL__SIZE=9` yields `Pool(size=9, enabled=False)`. Set
@@ -387,6 +414,8 @@ class Settings(BaseSettings):
 - Agent returns a plain dict with a `Decimal` - it arrives as a float with the scale lost.
 - Agent writes `json.dumps(model.model_dump())` for a model with `SecretStr` or `datetime` - `TypeError`; use `model_dump_json()`.
 - Agent adds an alias generator and constructs the model by field name - fails without `validate_by_name=True`.
+- Agent renames an input field that has a default - old clients get `200` and the default; accept the old key with `AliasChoices`.
+- Agent stores `model_dump(exclude_unset=True)` and later changes a default or a field name - stored documents silently change meaning; a defaulted version field is not in them either.
 - Agent compares two `datetime` fields in a validator - `TypeError` (naive vs aware) escapes as `500`; use `AwareDatetime`.
 - Agent exports a required setting as an empty string - accepted; add `min_length=1`.
 - Agent writes `model_dump()` output to a cache or message - field names, not aliases, and not JSON-safe types.
@@ -407,8 +436,8 @@ class Settings(BaseSettings):
 - Agent uses a SQLModel `table=True` model as a request body or builds one from unvalidated data - nothing is validated; wrong types and missing required fields pass silently.
 - Agent stores a subclass instance in a field or list typed as the base model - `model_dump()`, `model_dump_json()` and the response drop the subclass fields; use a discriminated union, `SerializeAsAny` or `polymorphic_serialization=True`.
 - Agent writes `Annotated[int, Field(alias="x")] | None` - the alias (or default, or `deprecated`) is ignored with only a warning at class definition; wrap the whole union.
-- Agent gives a request parameter a default that breaks its own constraint (`Query(ge=1)] = 0`) - the default is used unchecked (FastAPI 0.148 to 0.165).
-- Agent expects a JSON `null` to fall back to a body parameter's default - `422` unless the type allows `None` (FastAPI 0.155 to 0.165).
+- Agent gives a request parameter a default that breaks its own constraint (`Query(ge=1)] = 0`) - the default is used unchecked (FastAPI 0.148 to 0.168).
+- Agent expects a JSON `null` to fall back to a body parameter's default - `422` unless the type allows `None` (FastAPI 0.155 to 0.168).
 - Agent declares a form checkbox as `bool = True` - an unchecked box sends nothing, so the value is always `True`; declare `bool = False`.
 - Agent expects an empty form field to arrive as `""` - it counts as missing: a required field fails with `422`, a default applies.
 - Agent makes a query parameter model optional and expects partial input to pass - one field sent makes all its required fields required.

@@ -1,8 +1,8 @@
 # asyncio in a FastAPI service
 
-Applies to Python 3.15 asyncio (3.14 alike) and uvicorn 0.55. The event loop runs one coroutine at a time; a
-coroutine gives up control only at an `await` that actually suspends. Everything below follows from
-that and from the fact that asyncio reports many failures only through the log.
+Applies to Python 3.15 asyncio (3.14 alike) and uvicorn 0.58. The event loop runs one coroutine at a
+time; a coroutine gives up control only at an `await` that actually suspends. Everything below
+follows from that and from the fact that asyncio reports many failures only through the log.
 
 Contents: [Tasks and ownership](#tasks-and-ownership) · [Cancellation](#cancellation) ·
 [Timeouts](#timeouts) · [Running things concurrently](#running-things-concurrently) ·
@@ -65,13 +65,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, TaskOwner]]:
   first. Keep a reference and read the result, or add a done callback that calls
   `task.exception()` as above; `add_done_callback(tasks.discard)` alone does not observe the
   error.
-- **At server shutdown under SIGTERM (Docker, Kubernetes, `--workers`), tasks that nobody awaits
-  are dropped without being cancelled**: no `CancelledError` is delivered and `finally` blocks do
-  not run (uvicorn 0.54 and 0.55). A task started in `lifespan` and still running when the shutdown code
-  after the `yield` runs is simply gone afterwards. Under Ctrl+C (SIGINT) in local development,
-  `asyncio.run()` cleanup cancels the remaining tasks **after** the lifespan shutdown code, so
-  `finally` runs and the bug is invisible locally. Cancel and await your tasks in the shutdown
-  code, as above.
+- **At server shutdown under SIGTERM (Docker, Kubernetes, `--workers`), tasks that nobody awaits are
+  dropped without being cancelled**: no `CancelledError` is delivered and `finally` blocks do not
+  run (uvicorn 0.54, 0.55 and 0.58). A task started in `lifespan` and still running when the
+  shutdown code after the `yield` runs is simply gone afterwards. Under Ctrl+C (SIGINT) in local
+  development, `asyncio.run()` cleanup cancels the remaining tasks **after** the lifespan shutdown
+  code, so `finally` runs and the bug is invisible locally. Cancel and await your tasks in the
+  shutdown code, as above.
 - `BackgroundTasks` are for short work tied to one response. They run after the response on the
   request's task, in order, and an exception in one stops the remaining ones; it is logged as
   `Exception in ASGI application` after the client already has its `200`. For anything that must

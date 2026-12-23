@@ -1,6 +1,6 @@
 # Error responses and exception handlers
 
-Applies to FastAPI 0.165 on Starlette 1.10. FastAPI has no built-in RFC 9457 problem details; the
+Applies to FastAPI 0.168 on Starlette 1.11. FastAPI has no built-in RFC 9457 problem details; the
 default error body is `{"detail": ...}` for `HTTPException` and `{"detail": [...]}` for validation
 errors. Whatever shape the project uses, the rules below decide whether an error reaches the
 client in that shape at all.
@@ -127,7 +127,8 @@ def create_app() -> FastAPI:
   Return an empty `Response` when `fastapi.utils.is_body_allowed_for_status_code` is false, as
   the default handler and the snippet do. The same applies to a route that returns its own
   `Response(..., status_code=204)` with content.
-- `405` responses carry an `Allow` header listing the methods of the route. A `HEAD` request to a
+- `405` responses carry an `Allow` header listing the methods of the first route with that path only: `GET`
+  and `POST` declared as two routes answer `allow: GET`. A `HEAD` request to a
   `GET`-only route is `405` as well; FastAPI does not add `HEAD` automatically.
 - The `Accept` header is ignored: a client asking for `text/html` still receives JSON.
 

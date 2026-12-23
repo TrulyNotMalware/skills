@@ -70,7 +70,7 @@ Redis = Annotated[redis.Redis, Depends(get_redis)]
   blocking commands a client whose `socket_timeout` exceeds their wait, or `None`.
 - A server that is down fails at once with `ConnectionError` for a client from `redis.from_url(...)`
   (no retries), but a client built with `redis.Redis(host=...)` retries ten times with backoff first
-  (about 4 s in one measurement). A server that is up but slow blocks a `from_url` client for
+  (3.9-4.8 s in four measurements). A server that is up but slow blocks a `from_url` client for
   `socket_timeout`, and a `redis.Redis(host=...)` client for about eleven times that (59 s at the
   defaults), because it retries timeouts too. Catch both around every cache access, or the cache
   becomes a hard dependency; and know which constructor the project uses before reasoning about
@@ -136,7 +136,7 @@ Redis = Annotated[redis.Redis, Depends(get_redis)]
   `except RedisError: return` lets every attempt through (`200`). The `from_url` client above
   fails with `redis.exceptions.ConnectionError` at once (port closed) or
   `redis.exceptions.TimeoutError` after the 2 s `socket_connect_timeout` (host black-holed). A
-  `Redis(host=...)` client with the same timeouts retries first, about 2.6-4.5 s (port closed) and
+  `Redis(host=...)` client with the same timeouts retries first, about 2.6-4.8 s (port closed) and
   25-27 s (black-holed host), so its fail-closed `503` also came after 25-27 s. Give the limiter's client
   `retry=Retry(NoBackoff(), 0)` (`redis.asyncio.retry.Retry`, `redis.backoff.NoBackoff`; `503`
   after 2.0 s), or bound the call with `asyncio.timeout` and

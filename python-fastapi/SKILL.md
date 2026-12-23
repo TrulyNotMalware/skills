@@ -8,10 +8,10 @@ description: >
   Alembic migrations, asyncio tasks, cancellation and timeouts, exception handlers, streaming,
   generator endpoints and JSON Lines, SSE, WebSockets, background jobs, httpx and retries, JWT auth,
   CORS, webhooks, SSRF, logging, metrics, tracing, health checks, Kafka (aiokafka), Redis and arq,
-  tests (pytest-asyncio, TestClient, AsyncClient, DB fixtures), pyproject, uv, ruff, mypy, uvicorn
-  and fastapi run. Also use when FastAPI "silently does the wrong thing" (a write that is not
+  tests (pytest-asyncio, TestClient, AsyncClient, DB fixtures), pyproject,
+  dependency versions and CVEs, uv, ruff, mypy, uvicorn and fastapi run. Also use when FastAPI "silently does the wrong thing" (a write that is not
   committed, a handler that blocks every request, a test that passes while the real server fails).
-  Not for Django, Flask, or data-science notebooks.
+  Not for Django or Flask.
 ---
 
 # Python + FastAPI
@@ -25,12 +25,8 @@ cases. Read the matching reference file before editing that area.
 
 ## Target versions
 
-Verified 2026-09-30 by running code on these versions, extended 2026-10-13, 2026-10-14 and
-2026-10-15, re-verified 2026-10-26 on FastAPI 0.162.0, Starlette 1.10.0, Pydantic 2.14.1, uvicorn
-0.54.0, SQLAlchemy 2.1.6, httpx 0.28.1, httpx2 2.16.0, pydantic-settings 2.16.1, sse-starlette 3.6.0 and
-opentelemetry-instrumentation-fastapi 0.66b1 (HTTP, ORM and server claims run; claims
-that need PostgreSQL, Kafka or a Redis server were not run then),
-and re-verified 2026-12-03 on Python 3.15.2 (3.14.10 for comparison, macOS arm64), FastAPI 0.165.0,
+Verified 2026-09-30 by running code, extended 2026-10-13 to 2026-10-26 (FastAPI 0.162), and
+re-verified 2026-12-03 on Python 3.15.2 (3.14.10 for comparison, macOS arm64), FastAPI 0.165.0,
 Starlette 1.10.0, Pydantic 2.14.4, pydantic-settings 2.16.3, uvicorn 0.55.0, SQLAlchemy 2.1.9,
 httpx 0.29.0, httpx2 2.17.0, pytest 9.2.0, pytest-asyncio 1.5.0, sse-starlette 3.7.1 and
 opentelemetry-instrumentation-fastapi 0.66b3 (HTTP, ORM-on-SQLite, tooling and server claims run
@@ -40,28 +36,62 @@ claims re-run with aiokafka 0.15 against Kafka 4.3, three brokers),
 and extended 2026-12-04 on FastAPI 0.165.1 (0.146 to 0.150, 0.155, 0.161.1 and 0.162.0 for
 version boundaries), uvicorn 0.55.0, opentelemetry-sdk 1.45.3, python-jose 3.5.0, pytest-xdist
 3.8.0, pip 26.3 and uv 0.13.12 (the statements added that day; the passlib and bcrypt statements
-re-run on passlib 1.9.6 and bcrypt 5.1.0, except the hashing time; pydantic-settings 2.16.4 and httpx2 2.17.1 were
-installed, their statements not re-run).
-Version-bound statements in this skill and its references are tagged `(FastAPI 0.165)` or similar;
+re-run on passlib 1.9.6 and bcrypt 5.1.0, except the hashing time).
+Re-verified 2026-12-23 on Python 3.15.3, FastAPI 0.168.4 (0.166 to 0.168.3 for boundaries), Starlette
+1.11.2, uvicorn 0.58.0, SQLAlchemy 2.1.10, SQLModel 0.0.51, httpx2 2.18.1, sse-starlette 4.0.1,
+redis-py 8.2.1, opentelemetry-sdk 1.46.2 with instrumentation-fastapi 0.67b2, pytest-xdist 3.9.0,
+fastapi-cli 0.0.35 and uv 0.14.0. Not re-run then, and still tagged with the older versions: Alembic,
+pagination plans, arq, Kafka, tenacity, nginx, Docker `CMD`, gunicorn, and SSRF over HTTP/2.
+Version-bound statements in this skill and its references are tagged `(FastAPI 0.168)` or similar;
 when the project upgrades, re-check those first.
 
 | Component | Baseline | Notes |
 |---|---|---|
 | Python | 3.15 | From 3.14: lazy annotations (PEP 649), `asyncio.get_event_loop()` no longer creates a loop. 3.15: UTF-8 mode by default. Every stack package installs from cp315 wheels; older pins build from source (pydantic 2.13, uvloop 0.22, asyncpg 0.31) or fail (orjson 3.11) |
-| FastAPI | 0.165.x | Starlette 1.10; `Depends(scope=...)` from 0.121, `Depends(max_concurrency=...)` from 0.163, `max_body_size` from 0.164, `form_limits` from 0.165 (not in 0.162 to 0.164); native OpenTelemetry (`telemetry=`), whose exporter auto-setup needs `FASTAPI_OTEL_AUTO_CONFIGURE=true` from 0.143; fastapi-cli 0.0.34 |
+| FastAPI | 0.168.x | Starlette 1.11; `Depends(scope=...)` from 0.121, `scope="lifespan"` from 0.166 (0.165 accepts it and runs the dependency per request), `Depends(max_concurrency=...)` from 0.163, `max_body_size` from 0.164, `form_limits` from 0.165 (not in 0.162 to 0.164), `Annotated` aliases in `dependencies=` from 0.167, `@contextmanager` dependencies from 0.168; native OpenTelemetry (`telemetry=`), whose exporter auto-setup is opt-in from 0.143 (`FASTAPI_OTEL_AUTO_CONFIGURE=true` or `auto_configure`); fastapi-cli 0.0.35 |
 | Pydantic | 2.14.x | pydantic-settings 2.16 |
 | SQLAlchemy | 2.1.x async | asyncpg 0.32; `greenlet` only through the `asyncio` extra |
-| Server | uvicorn 0.55 | `--workers` spawns, it does not fork |
-| HTTP client | httpx 0.29 | Starlette 1.10 prefers `httpx2` (2.17) for `TestClient`; `fastapi[standard]` installs both from 0.144; see testing |
+| Server | uvicorn 0.58 | `--workers` spawns, it does not fork; `--timeout-lame-duck` (0.57+) does not end open streams |
+| HTTP client | httpx 0.29 | Starlette 1.11 prefers `httpx2` (2.18) for `TestClient`; `fastapi[standard]` installs both from 0.144; see testing |
 | Tests | pytest 9.2, pytest-asyncio 1.5 | anyio 4.16 underneath |
 | Auth | PyJWT 2.15, bcrypt 5.1 | passlib 1.7.4 does not work with bcrypt 5; passlib 1.9.5 and 1.9.6 do |
 | Messaging, cache | aiokafka 0.15, redis 8.2, arq 0.25 | the arq 0.25 worker does not start on Python 3.14 or 3.15 unless a loop is set first; arq 0.28 fixes it but requires `redis<6` (pip refuses it next to redis-py 8) |
-| Tooling | ruff 0.17, mypy 2.4, uv 0.13 | |
-| Where the project uses them | Alembic 1.20, tenacity 9.2, SQLModel 0.0.50, asyncer 0.0.20 | |
+| Tooling | ruff 0.17, mypy 2.5, uv 0.14 | |
+| Where the project uses them | Alembic 1.20, tenacity 9.2, SQLModel 0.0.51, asyncer 0.0.20 | |
 
 The project's own files win over this table. Read `pyproject.toml`, the lock or requirements files,
 and the root `AGENTS.md`/`CLAUDE.md` before changing anything version- or convention-related.
 Check the installed versions (`pip list`), not the declared ranges.
+
+### Choosing a version
+
+Before a version goes into a manifest, and whenever one is raised, check it for published
+vulnerabilities. A clean scanner run is not enough:
+
+1. Put the candidate into the manifest on a scratch copy or branch, lock, and scan the result, not the
+   old lock: `uv lock && uv audit --locked` (uv 0.14, experimental; transitive packages and the `dev`
+   group included, for every platform in the lock). For a fully pinned requirements file:
+   `pip-audit --disable-pip --no-deps --strict -r requirements.txt` (2.10); without `--disable-pip` it
+   builds source distributions, which runs their code, and it skips lines whose marker excludes the
+   machine it runs on. Read the output, not only the exit code: `1` also means a stale lock
+   (`uv audit --locked`) or a failed connection (`pip-audit`). Without `--locked`, `uv audit` rewrites
+   a stale `uv.lock`; with `--frozen` it audits the stale one and says nothing.
+2. Read the project's own advisories. They reach the scanners' databases late or not at all: for
+   FastAPI 0.163.1, Starlette 1.10.0, SQLAlchemy 2.1.9, Pydantic 2.13.0, httpx2 2.17.1 and
+   python-multipart 0.0.34, each covered by an advisory in its repository, both tools reported nothing.
+
+   ```sh
+   gh api --paginate 'repos/Kludex/starlette/security-advisories?state=published&per_page=100' \
+     --jq '.[] | .ghsa_id as $id | .vulnerabilities[]? |
+       [$id, .package.name, .vulnerable_version_range, .patched_versions] | @tsv'
+   ```
+
+3. Take the newest patch release of the line. When you stay on an affected version, name the advisory
+   and the condition it needs (feature used, input an attacker controls) in your report.
+
+Minimum versions on the current release lines, by the advisories published at the last verification:
+FastAPI 0.163.2, Starlette 1.11.2, Pydantic 2.14.2, SQLAlchemy 2.1.10 (2.0.59 on the 2.0 line), httpx2 2.18.0,
+python-multipart 0.0.36, PyJWT 2.15.0, opentelemetry-api 1.45.2.
 
 ## Workflow
 
@@ -104,7 +134,8 @@ just to make a symptom disappear.
   arguments (`list[str]`, not `list`). Never leave an annotation out because it is "obvious".
 - Declare dependencies and parameters with `Annotated[...]`; give reused dependencies a module-level
   alias.
-- Create clients, engines, pools, producers and consumers once in `lifespan` and close them there.
+- Create clients, engines, pools, producers and consumers once in `lifespan`, or in a
+  `scope="lifespan"` dependency (FastAPI 0.166+), and close them there.
   No `@app.on_event`, nothing loop-bound at import time.
 - `async def` handlers call only awaitable I/O. Blocking calls go to a `def` handler or the
   threadpool; CPU-bound work goes to another process.
@@ -123,7 +154,7 @@ just to make a symptom disappear.
 
 | Task touches... | Read |
 |---|---|
-| App factory, `lifespan`, `Depends` and `yield` dependencies, `max_concurrency`, route order and trailing slashes, router prefixes, `app.frontend()`, response filtering and returned instances, `ORJSONResponse`, `def` vs `async def`, threadpool size, calling async code from `def`, middleware, context variables, annotations | [reference/fastapi-basics.md](reference/fastapi-basics.md) |
+| App factory, `lifespan`, lifespan dependencies, `Depends` and `yield` dependencies, `max_concurrency`, route order and trailing slashes, router prefixes, `app.frontend()`, response filtering and returned instances, `ORJSONResponse`, `def` vs `async def`, threadpool size, calling async code from `def`, middleware, context variables, annotations | [reference/fastapi-basics.md](reference/fastapi-basics.md) |
 | Pydantic v2 models, validators, coercion and strict mode, SQLModel table models, PATCH with `exclude_unset`, aliases, serialization and subclass instances, NaN, shared serializers, request body shapes, explicit `null`, forms, empty fields and checkboxes, optional parameter models, `BaseSettings`, environment variables, `NoDecode`, URL settings | [reference/pydantic-models.md](reference/pydantic-models.md) |
 | Async engine and session, commit and rollback, savepoints, connection pool, batch jobs and per-item savepoints, concurrent queries, relationship loading, pagination, `MissingGreenlet`, server defaults and `onupdate`, `Enum`/`JSONB`/datetime columns, Alembic migrations and autogenerate | [reference/sqlalchemy-async.md](reference/sqlalchemy-async.md) |
 | Background tasks and task ownership, cancellation, timeouts, `gather` vs `TaskGroup`, bounding fan-out, `to_thread`, executors and context variables, client disconnects, shutdown, Python 3.14+ loop API | [reference/asyncio-concurrency.md](reference/asyncio-concurrency.md) |
@@ -147,6 +178,9 @@ own, longer list.
   See [fastapi-basics](reference/fastapi-basics.md#dependencies-with-yield).
 - Agent adds `lifespan` next to existing `@app.on_event` handlers - those handlers silently stop
   running.
+- Agent uses `Depends(get_client, scope="lifespan")` on FastAPI 0.165, or overrides it after
+  `TestClient` has started - no error: a new client per request, or the real client in the test.
+  See [fastapi-basics](reference/fastapi-basics.md#lifespan-dependencies).
 - Agent calls blocking code (`requests`, `time.sleep`, sync drivers, password hashing) in an
   `async def` handler - every request of the process waits.
 - Agent calls an `async def` function without `await` - nothing runs and nothing is raised.
@@ -189,6 +223,11 @@ own, longer list.
 - Agent lets a database or Redis error escape a readiness check or an auth rate limiter - `500`
   after a minute, or no answer at all from a stalled database, instead of a fast `503`; or unlimited
   logins when it fails open.
+- Agent awaits cleanup in a streaming generator's `finally` - after a client disconnect the first
+  `await` is cancelled and the rest is skipped, unlogged. See
+  [streaming-background](reference/streaming-background.md#streamingresponse).
+- Agent pins a version because the scanner reported nothing - advisories published only in the
+  project's repository do not reach it. See [Choosing a version](#choosing-a-version).
 - Agent combines `allow_origins=["*"]` with `allow_credentials=True` - any origin gets credentialed
   access; nothing rejects it.
 - Agent points Alembic's `target_metadata` at `Base.metadata` without importing the model modules -
