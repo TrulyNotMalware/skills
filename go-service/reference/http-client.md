@@ -1,9 +1,9 @@
 # HTTP client
 
-Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, `net/http` as the
-client and golangci-lint v2.15 for linter findings, unless a rule carries a version tag. Measured
-over HTTP/1.1 unless a row says otherwise: response bodies, timeout errors and linters on go1.27.4
-and go1.26.11; building the client, connection reuse, redirects and re-sending on go1.27.3 and
+Applies to the Go 1.27.5 toolchain with a go.mod `go` line of 1.26.0 or later, `net/http` as the
+client and golangci-lint v2.16 for linter findings, unless a rule carries a version tag. Measured
+over HTTP/1.1 unless a row says otherwise: response bodies, timeout errors and linters on go1.27.5
+and go1.26.12; building the client, connection reuse, redirects and re-sending on go1.27.3 and
 go1.26.10 (not re-run). Every mistake here works
 against a healthy upstream on localhost: the hang needs a silent server, the leak needs hours of
 traffic, the lost body needs a redirect or a second attempt.
@@ -75,8 +75,8 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
   bytes read. A timeout sized for an API call therefore cuts off a download or a stream. For those,
   leave `Client.Timeout` at zero, set `Transport.ResponseHeaderTimeout` for the wait for headers,
   and give each call a context the caller cancels. Reported by: none — test or review.
-- **Timeout errors come in different shapes.** Measured on go1.21.13 through go1.27.1, go1.26.11 and
-  go1.27.4:
+- **Timeout errors come in different shapes.** Measured on go1.21.13 through go1.27.5; the dial and
+  read-deadline rows on go1.26.12 and go1.27.5 (darwin):
 
   | Case | Error value | `errors.Is(err, context.DeadlineExceeded)` | `net.Error` `Timeout()` |
   |---|---|---|---|
@@ -86,12 +86,14 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
   | context deadline, reading the body | `context.deadlineExceededError`, **not `*url.Error`** | true | true |
   | `ResponseHeaderTimeout` | `*url.Error`: `net/http: timeout awaiting response headers` | true `(toolchain ≥1.23)`; false on 1.21, 1.22 | true |
   | `TLSHandshakeTimeout` | `*url.Error`: `net/http: TLS handshake timeout` | **false** | true |
-  | context canceled | `*url.Error` | false (`errors.Is(err, context.Canceled)` true) | false |
+  | `net.Dialer.Timeout` | `*url.Error`: `dial tcp …: i/o timeout` | **either**: true in 95–96 of 100 runs one at a time, 154–184 of 300 with 50 at once; else `os.ErrDeadlineExceeded` | true |
+  | read deadline set on the `net.Conn` | `*url.Error` from `Do`, `*net.OpError` from the body | **false**; `os.ErrDeadlineExceeded` | true |
+  | context canceled | `*url.Error` from `Do`, bare `context.Canceled` from the body | false (`errors.Is(err, context.Canceled)` true) | false |
   | connection refused | `*url.Error` | false | false |
 
   ```go
   // IsTimeout reports a client-side timeout from Do or from reading the body: Client.Timeout,
-  // a ctx deadline, and the Transport's header and TLS handshake timeouts. Body-read errors
+  // a ctx deadline, and the Transport's dial, header and TLS handshake timeouts. Body-read errors
   // are not *url.Error, and the TLS handshake timeout is not context.DeadlineExceeded.
   func IsTimeout(err error) bool {
   	ne, ok := errors.AsType[net.Error](err)
@@ -100,8 +102,21 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
   ```
 
   Classifying by `errors.As(err, &urlErr)` misses both body-read rows;
-  `errors.Is(err, context.DeadlineExceeded)` misses the TLS handshake. Below a `go 1.26` line use
-  `errors.As` (see the go-style skill, errors-control). Reported by: none — test or review.
+  `errors.Is(err, context.DeadlineExceeded)` misses the TLS handshake, a connection's read deadline
+  and some dial timeouts (the context and the socket's deadline race, `net/fd_unix.go`, source).
+  The context rows need a context without a custom cause: with `context.WithTimeoutCause(ctx, d,
+  errors.New("call budget"))` `Do` and the body read returned that cause over HTTP/1.1, and `IsTimeout`
+  was false; so it was for `Do` with a cause that wraps `context.DeadlineExceeded`. Below a `go 1.26`
+  line use `errors.As` (see the go-style skill, errors-control). Reported by: none — test or review.
+- **To learn whether this call was slow, ask the call's own context, not the error.** With `callCtx`
+  derived from `ctx` for one call, test `errors.Is(callCtx.Err(), context.DeadlineExceeded) &&
+  ctx.Err() == nil` right after the failure. It was true for 40 of 40 calls that passed their own
+  300 ms waiting for headers or a body (with a custom cause too), and false when a shorter dial, header
+  or client timeout or the caller's sooner deadline ended them; `err` was `context.DeadlineExceeded` in
+  most of those too. Near-equal limits race, so keep them clearly apart: with the caller's deadline at
+  the same instant it was true in 0–17 of 200 runs, 1 ms later in 83–121, 10 ms later in all (10 calls
+  at once); with a dial timeout equal to the call's in 88–100 of 100, 1 ms shorter in 17–57. Reported
+  by: none — test or review.
 
 ## Connection reuse
 
@@ -136,27 +151,28 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
   50 ms: a Content-Length body only when its whole length is ≤ 256 KiB, however much was already
   read (300 KiB with 100 KiB read: new connection); a chunked body when ≤ 256 KiB remain (same
   case: reused when the next GET came 50 ms or more later; at once, one connection in 0–26 % of
-  runs, 0 of 120 on go1.27.4). Not GODEBUG-gated: a `go 1.26` module built by 1.27.4 drains.
+  runs, 0 of 120 on go1.27.4 and on go1.27.5). Not GODEBUG-gated: a `go 1.26` module built by 1.27.5
+  drains.
   `Close` returned in under 1 ms. Server connections for two sequential GETs; the at-once column
-  is a race with the drain, given as the range over batches of 20 to 120 runs, and it moved with
+  is a race with the drain, given as the range over batches of 15 to 120 runs, and it moved with
   machine load and toolchain:
 
-  | Body, closed without reading | go1.26.11 | go1.27.4, next GET 50 or 300 ms later | go1.27.4, next GET at once (a race) |
+  | Body, closed without reading | go1.26.12 | go1.27.5, next GET 50 or 300 ms later | go1.27.5, next GET at once (a race) |
   |---|---|---|---|
-  | 1 KiB, Content-Length or chunked | new connection | reused | reused in 92–100 % of runs |
-  | 200 or 256 KiB, Content-Length or chunked | new connection | reused | two connections in most runs (one in 0–8 % per batch of 40 on go1.27.4, 3–50 % on go1.27.3, 0–36 % on go1.27.1) |
+  | 1 KiB, Content-Length or chunked | new connection | reused | reused in 97–100 % of runs with a length, 70–98 % chunked |
+  | 200 or 256 KiB, Content-Length or chunked | new connection | reused | two connections in most runs (one in 0 of 480 runs on go1.27.5, 0–8 % per batch of 40 on go1.27.4, 3–50 % on go1.27.3, 0–36 % on go1.27.1) |
   | 256 KiB + 1 (length); 300 KiB (length or chunked) | new connection | new connection | new connection |
-  | 2 KiB with a 20 ms pause mid-body | new connection | reused | new connection (0 of 120 runs) |
+  | 2 KiB with a 20 ms pause mid-body | new connection | reused | new connection (0 of 45 runs) |
   | 2 KiB with a 100 ms pause mid-body | new connection | new connection | new connection |
   | read to EOF, never closed (1 KiB, 300 KiB) | reused | reused | reused |
 
   "Two connections" at once does not mean the GET waited for a dial: the Transport starts a dial,
   and when the drain finishes first the GET takes the drained connection and the new one goes idle.
   `httptrace` `GotConnInfo.Reused` was true for that GET in 55–100 % of runs (200 or 256 KiB with
-  a length) and 18–80 % (chunked) on go1.27.4, so counting `Reused` and counting dials give
+  a length) and 18–95 % (chunked) on go1.27.4 and 1.27.5, so counting `Reused` and counting dials give
   different rates. Twenty back-to-back GETs that closed unread bodies dialed 1–2 connections for
-  1 KiB, 2–3 for 16 and 64 KiB and 2–4 for 200 KiB on go1.27.4 (50 runs each; up to 3, 4 and 6 on
-  go1.27.1), and always 20 on go1.26.11.
+  1 KiB, 1–3 for 16 and 64 KiB and 2–4 for 200 KiB on go1.27.4 and 1.27.5 (50 runs each; up to 3, 4
+  and 6 on go1.27.1), and always 20 on go1.26.12.
 
   ```go
   // DrainClose reads at most 64 KiB of what is left, then closes the body. A body read to
@@ -172,7 +188,7 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
   With `DrainClose` the next GET, even one sent at once, reused the connection for 1 KiB and
   60 KiB bodies (length or chunked) in every run on both toolchains (20 to 170 runs per case); a
   300 KiB body still cost a new connection, except a chunked one on 1.27: one connection in 0–45 %
-  of runs (batches of 20 to 120; 2 of 120 on go1.27.4) when the next GET followed at once, and
+  of runs (batches of 20 to 120; 2 of 120 on go1.27.4, 0 of 120 on go1.27.5) when the next GET followed at once, and
   always when it came 50 ms or more later (the transport drained the remaining 236 KiB). Use `defer DrainClose(resp)` after the
   error check when calls to one host follow closely or the binary may be built before 1.27. HTTP/2
   was not run.
@@ -182,8 +198,14 @@ redirect policy or pool sizes differ, or when the hosts together keep more idle 
   in 7 of 45 on another, up to 3000 requests a run. It returned when the idle connection was closed:
   after 5 s with `IdleConnTimeout: 5s`, after 90 s with `http.DefaultTransport`; with
   `IdleConnTimeout` 0 it lasts until the server closes the connection or `CloseIdleConnections` is
-  called (source). go1.27.2, go1.27.4 and go1.26.11 completed 3000. Build with
+  called (source). go1.27.2, 1.27.4, 1.27.5, 1.26.11 and 1.26.12 completed 3000. Build with
   1.27.2 or later. Reported by: none — test or review.
+- **Before go1.27.5 and go1.26.12 an `https://` proxy that negotiates HTTP/2 could read https
+  requests** (golang/go#83384). `ForceAttemptHTTP2: true`, `GET http://H/a`, then `GET https://H/b`
+  for the same `host:port`: the client skipped `CONNECT` and the TLS to the origin and sent the second
+  request to the proxy itself, `Authorization` included; the proxy's own answer came back as a 200
+  (go1.24.13, 1.25.14, 1.26.11, 1.27.4). The connection to the proxy was still TLS. On the fixed
+  releases the client speaks HTTP/1.1 to the proxy and tunnels https. Reported by: none — test or review.
 
 ## Status codes and size limits
 
@@ -342,6 +364,8 @@ some `c.Do(req)` calls, not on `DoJSON`. A leaked connection from an unclosed bo
 - Agent sets `Client.Timeout` on the client used for downloads or streams - the body read is cut off at the timeout.
 - Agent classifies timeouts by `*url.Error` or by `context.DeadlineExceeded` - body-read or TLS handshake timeouts fall through.
 - Agent defers `Close` before checking `err` - a nil dereference on the failure path that `go test` does not report.
+- Agent treats `errors.Is(err, context.DeadlineExceeded)` as "the upstream was slow" - dial, header and client timeouts and the caller's own deadline match too, and a dial timeout matches only sometimes.
+- Agent runs a client behind an `https://` proxy on a toolchain before go1.27.5 or go1.26.12 - after an http request to a host, an https request to the same `host:port` can go to the proxy without a tunnel, and the proxy reads its tokens.
 - Agent builds a client with go1.27.0–1.27.1 and reads a body in one goroutine while another closes it - the reader can block until the idle connection is closed (90 s on `http.DefaultTransport`, no limit on a `Transport` without `IdleConnTimeout`).
 - Agent returns early on a non-2xx status without closing the body - the connection leaks and bodyclose stays silent.
 - Agent checks only `err` from `Do` - 4xx and 5xx bodies are decoded as results.

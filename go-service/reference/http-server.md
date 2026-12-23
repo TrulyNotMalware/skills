@@ -1,9 +1,9 @@
 # HTTP server: routes, handlers and responses
 
-Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, chi v5.5.0, gin v1.12.0
+Applies to the Go 1.27.5 toolchain with a go.mod `go` line of 1.26.0 or later, chi v5.5.0, gin v1.12.0
 and echo v4.16.6 unless a rule carries a version tag; run over HTTP/1.1 on loopback (darwin/arm64).
-The redirect and body-limit tables were measured on go1.27.4 and go1.26.11, the parameter limit
-and the chi and echo notes on go1.27.4; the other rules were last run on go1.27.3 (not re-run).
+The redirect and body-limit tables were measured on go1.27.4, 1.27.5, 1.26.11 and 1.26.12, the parameter limit
+on go1.27.5 and the chi and echo notes on go1.27.4; the other rules were last run on go1.27.3 (not re-run).
 The mux, `ResponseWriter` and the file servers answer most mistakes with a well-formed response (a
 200 from a catch-all, a sniffed `text/html`, a dropped header, a file from outside the directory)
 and log nothing: test through `httptest.NewServer` and assert on what the client receives.
@@ -55,7 +55,7 @@ real mux in tests.
   | toolchain (`go` line) | `GET /dir`, only `/dir/` registered; `/a/../items/7` | `POST /dir`, Go client following |
   |---|---|---|
   | go1.25.14 (1.25) | 301 | handler got `GET`, empty body |
-  | go1.26.11, go1.27.4 (1.26); go1.26.10, go1.27.3 (1.25 or 1.26) | 307; `/dir?q=1` → `/dir/?q=1` | handler got `POST` and the body |
+  | go1.26.11, go1.26.12, go1.27.4, go1.27.5 (1.26); go1.26.10, go1.27.3 (1.25 or 1.26) | 307; `/dir?q=1` → `/dir/?q=1` | handler got `POST` and the body |
   | go1.26.11 or go1.27.4, `GODEBUG=httpmuxgo121=1` | 301; the 1.22 patterns are off | handler got `GET`, empty body |
 
 - **`%2F` stays inside one segment and `r.PathValue` unescapes it**: `/seg/a%2Fb` matched
@@ -113,16 +113,23 @@ func decodeJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (
   |---|---|---|
   | up to 256 KiB | read, connection closed | read, connection reused |
   | more, with Content-Length | not read (at most one 4 KiB buffer), closed | same |
-  | more, chunked | 256 KiB read, closed | same on go1.27.4 and go1.26.11; up to 512 KiB read on go1.26.10 |
+  | more, chunked | 256 KiB read, closed | same from go1.26.11 and on go1.27.4 and 1.27.5; up to 512 KiB read on go1.26.10 |
 
   The second `Decode` can trip it too (`{"name":"a"}` plus 2 MiB of spaces): still a 413.
 - **Error kinds**: empty body → `io.EOF`; `{"name":` → `io.ErrUnexpectedEOF`; `{"n":}` →
   `*json.SyntaxError`; a wrong type → `*json.UnmarshalTypeError` (with `Field`); an extra field under
   `DisallowUnknownFields` → `json: unknown field "x"`, a plain error matched by its text.
+- **From go1.27.5 and go1.26.12 an upload whose file name comes only in continued pieces is no file**:
+  a part sent with `filename*0="a"; filename*1="b.txt"` gave `r.FormFile` → `http: no such file`, its
+  content in `r.PostFormValue`, and `Part.FileName()` `""`; go1.27.4 and go1.26.11 returned `ab.txt`.
+  Browsers' `filename=` and `filename*=UTF-8''…` still work, and a plain `filename="x.txt"` next to
+  the pieces now wins. For mail or other MIME input read the name with
+  `mime.ParseMediaType(part.Header.Get("Content-Disposition"))`; it joins the pieces but keeps
+  directories (`dir/b.txt`), so apply `path.Base`. Reported by: none — test or review.
 - **Check the media type with `mime.ParseMediaType`**: `application/json; charset=utf-8` passes, a
   form post gets 415 (and stays out of CORS "simple requests"; docs).
 - **More than 10,000 query or form parameters empty the whole set** `(main go ≥1.24)`, on
-  toolchains from 1.24.12 and 1.25.6 (docs; run on 1.24.13, 1.25.14, 1.26.11, 1.27.4). With
+  toolchains from 1.24.12 and 1.25.6 (docs; run on 1.24.13, 1.25.14, 1.26.12, 1.27.5). With
   10,001: `r.URL.Query().Get("id")`, `r.FormValue("id")` and, for a urlencoded body,
   `r.PostFormValue("id")` returned `""` and the handler answered 200. A `r.ParseForm()` after
   `FormValue` or `PostFormValue` returned nil because the form was already parsed; after

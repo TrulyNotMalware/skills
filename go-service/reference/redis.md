@@ -1,6 +1,6 @@
 # Redis with go-redis
 
-Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later (go-redis declares
+Applies to the Go 1.27.5 toolchain with a go.mod `go` line of 1.26.0 or later (go-redis declares
 it) and go-redis v9.24.1 unless a rule carries a version tag. Measured against Redis Cluster 8.10 (6 nodes) through `redis.ClusterClient`. These mistakes
 surface as a miss that is really an error, a deadline that is not enforced, a key that never expires
 and a command that fails only on the cluster, none of which shows in a test against one healthy

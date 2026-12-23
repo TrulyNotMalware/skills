@@ -1,6 +1,6 @@
 # Daemons: following files and shipping lines
 
-Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, golang.org/x/sync
+Applies to the Go 1.27.5 toolchain with a go.mod `go` line of 1.26.0 or later, golang.org/x/sync
 v0.25.0 (errgroup) and fsnotify v1.10.1 unless a rule carries a version tag. fsnotify ran on darwin (kqueue); Linux (inotify) statements come from its
 source and the man pages (docs). A log collector that loses or duplicates lines still exits 0 and
 passes a test that writes a file once and reads it once: test rotation, truncation, a stalled sink
@@ -32,13 +32,14 @@ type Pos struct {
 	Offset int64
 }
 type Line struct {
-	Text string
-	Pos  Pos
+	Text    string
+	Pos     Pos // after this line or piece: for the key
+	Restart Pos // after the last '\n' read so far: for the checkpoint
 }
 type HTTPSink struct {
-	Client             *http.Client
-	URL                string
-	Attempts           int
+	Client              *http.Client
+	URL                 string
+	Attempts            int
 	BaseDelay, MaxDelay time.Duration
 }
 ```
@@ -78,12 +79,12 @@ func run(ctx context.Context, path, ckpt, url string, poll time.Duration) error 
 					body.WriteByte('\n')
 				}
 				// The same batch gets the same key on every try and in the final flush.
-				first, last, sum := b[0].Pos, b[len(b)-1].Pos, sha256.Sum256(body.Bytes())
-				key := fmt.Sprintf("%s:%d-%d:%x", first.File, first.Offset, last.Offset, sum[:8])
+				first, last, sum := b[0].Pos, b[len(b)-1], sha256.Sum256(body.Bytes())
+				key := fmt.Sprintf("%s:%d-%d:%x", first.File, first.Offset, last.Pos.Offset, sum[:8])
 				if err := sink.Send(ctx, key, body.Bytes()); err != nil {
 					return err
 				}
-				return logship.SaveCheckpoint(ckpt, last) // only what the sink acknowledged
+				return logship.SaveCheckpoint(ckpt, last.Restart) // only what the sink acknowledged
 			})
 	})
 	// ... the SIGHUP goroutine (Signals and supervision)
@@ -147,7 +148,8 @@ func readLines(r *bufio.Reader, partial []byte, emit func(line []byte) error) ([
 at `from.Offset` only if its device:inode is `from.File`, else at 0, and loops: `readLines`, whose
 `emit` sends `Line{Text, Pos}` in a `select` on `ctx.Done()`; `atEOF` (Rotation); then a wait for
 `ctx.Done()`, the `interval` ticker or `wake` (fsnotify, SIGHUP; nil is fine). It closes `out` on
-return. `Line.Pos` (device:inode, offset after the line) is what the checkpoint stores.
+return. `Line.Pos` (device:inode, offset after the line or piece) goes into the key; the checkpoint
+stores `Line.Restart`, the `Pos` of the last line that ended in `'\n'` ([Checkpoints](#checkpoints)).
 
 - **`bufio.Scanner` cannot follow a growing file.** On `"line1\npart"` it returned `"part"` as a
   line; after `"ial\nline3\n"` was appended, `Scan` returned false with `Err()` nil on every call
@@ -195,8 +197,21 @@ at offset 0 with its device:inode (`"%d:%d"` of `syscall.Stat_t` `Dev` and `Ino`
 gosec G115 reports `uint64(st.Dev)`, an `int32` on darwin).
 
 - **Between rename and create `os.Stat(path)` fails with `fs.ErrNotExist`**: keep reading the old
-  file. Bytes written to the old inode after the switch are still lost unless the old descriptor
-  stays open for a grace period (design, not run). Reported by: none — test or review.
+  file. Reported by: none — test or review.
+- **Lines written to the old file after the switch are lost, and a second writer changes when it is
+  safe to switch.** Writer processes with a line every 2 ms that reopen some time after SIGHUP, 3 runs
+  per row:
+
+  | writers, reopening after | follower | lines lost |
+  |---|---|---|
+  | one, 300 ms | switches at once (`Follow`) | 126–131 of 400 |
+  | one, 300 ms | sees the new file not empty, reads the old one to EOF, switches | 0 |
+  | two, 5 and 300 ms | same | 124–127 of 800 |
+  | two, 5 and 300 ms | switches at once, reads the old file for another 100 ms | 81–82 of 800 |
+  | two, 5 and 300 ms | switches at once, reads the old file for another 600 ms | 0 |
+
+  With several writers follow both files for longer than the slowest one needs to reopen, and store
+  a position per file meanwhile (design, not run). Reported by: none — test or review.
 - **copytruncate: `size < offset` fires only if the follower looks before the file regrows past
   its offset.** Follower at offset 36, `os.Truncate(path, 0)`, then the app writes:
 
@@ -272,6 +287,17 @@ directory; any error removes the temp file. `RemoveStaleTemps(path)` deletes lef
   at the same lines (not guaranteed: a batch cut by the timer can differ). Reported by: none — test
   or review.
 
+- **Checkpoint only after a line that ended in `'\n'`, and keep the real offset of a piece for the
+  key.** A restart can check that the byte before the offset is `'\n'`: that finds a copytruncate that happened while the daemon was down: of 150 new
+  lines a restart at the old offset delivered 97 or 36, starting mid-line, and all 150 with the check
+  (start at 0 when it fails). It misses an offset that happens to follow a newline, as with lines of
+  the old length (50 of 150). `Follow` also sends `MaxLine` pieces and, at rotation, the unfinished
+  last line, whose `Pos` follows no newline: a restart from a piece sent the whole file again (1 012
+  lines, 12 from the last newline), and so did reading `app.log.1` again from its unfinished last line.
+  Hence `Line.Restart`. Giving the pieces the last newline's `Pos` instead made two equal 1 MiB pieces
+  in separate batches share a key, and a deduplicating receiver dropped the second. Reported by:
+  none — test or review.
+
 ## Batching and backpressure
 
 `Batch(ctx, in, maxSize, interval, finalTimeout, flush)` cuts a batch at `maxSize` lines or every
@@ -316,7 +342,7 @@ after the cancel.
 
 ## Kafka as the sink
 
-franz-go v1.22.4, run against an unreachable broker; the client: [kafka](kafka.md).
+franz-go v1.22.5, run against an unreachable broker; the client: [kafka](kafka.md).
 Stop tailing, then `Flush` with `context.WithTimeout(context.WithoutCancel(ctx), d)`, then `Close`.
 A timed-out `Flush` returned `context deadline exceeded`, the record still buffered. `Close` fails
 buffered records with `kgo.ErrClientClosed` through promises it does not wait for: wait on a
@@ -367,6 +393,8 @@ turns each SIGHUP into a non-blocking send on `wake` (logrotate postrotate, `sys
 - Agent lets a group goroutine return nil when its work ends - nothing is canceled and `Wait` blocks.
 - Agent follows a file with `bufio.Scanner` - it stops at the first EOF and splits the last partial line.
 - Agent reopens the path as soon as `os.SameFile` says it changed - the old file's last lines are lost.
+- Agent switches to the new log file once it is not empty - right for one writer; with several, the lines of a process that reopens late are lost.
+- Agent verifies the newline before the checkpoint at restart but also checkpoints `MaxLine` pieces or an unfinished last line - the whole file is sent again; giving them the last newline's offset in the key as well drops equal pieces.
 - Agent detects copytruncate only by `size < offset` - a file that regrew past the offset is read from mid-line.
 - Agent stores only the offset in the checkpoint - after a rotation while the daemon was down, the new file's first lines are skipped.
 - Agent watches the log file itself, or compares `Event.Name` with an unclean path - no more wake-ups, no error.
@@ -386,4 +414,4 @@ turns each SIGHUP into a non-blocking send on `wake` (logrotate postrotate, `sys
 - [fsnotify v1.10.1](https://pkg.go.dev/github.com/fsnotify/fsnotify@v1.10.1) and its [README](https://github.com/fsnotify/fsnotify/blob/v1.10.1/README.md)
 - [inotify(7)](https://man7.org/linux/man-pages/man7/inotify.7.html), [rename(2)](https://man7.org/linux/man-pages/man2/rename.2.html), [fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html)
 - systemd [service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html), [kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html), [exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html), [sd_notify](https://www.freedesktop.org/software/systemd/man/latest/sd_notify.html); [go-systemd daemon](https://pkg.go.dev/github.com/coreos/go-systemd/v22/daemon)
-- [franz-go kgo v1.22.4](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kgo@v1.22.4); [RFC 9110 Retry-After](https://www.rfc-editor.org/rfc/rfc9110#name-retry-after)
+- [franz-go kgo v1.22.5](https://pkg.go.dev/github.com/twmb/franz-go/pkg/kgo@v1.22.5); [RFC 9110 Retry-After](https://www.rfc-editor.org/rfc/rfc9110#name-retry-after)

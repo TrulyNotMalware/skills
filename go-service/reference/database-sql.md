@@ -1,10 +1,11 @@
 # database/sql and SQLite
 
-Applies to the Go 1.27.4 toolchain with a go.mod `go` line of 1.26.0 or later, `database/sql`,
+Applies to the Go 1.27.5 toolchain with a go.mod `go` line of 1.26.0 or later, `database/sql`,
 modernc.org/sqlite v1.64.0 (driver `sqlite`, SQLite 3.54.1) and goose v3.30.2 unless a rule carries
 a version tag; modernc v1.64.0 itself requires `go 1.26.0`. The SQLite and database/sql rules were
 run on go1.27.4 and go1.26.11 (same results; v1.64.0 scans through `driver.RowsColumnScanner` on Go
-1.27 only); the prepared-statement counts and the linter table were not re-run on v1.64.0. **database/sql** rules hold for any
+1.27 only); the linter tables were re-run with golangci-lint v2.16 and gopls v0.25,
+the prepared-statement counts not on v1.64.0. **database/sql** rules hold for any
 driver, **SQLite/modernc** rules for this driver only (PostgreSQL: [postgres-pgx](postgres-pgx.md)).
 The pool opens, recycles and replaces connections on its own and SQLite compares whatever text the
 driver wrote, so settings vanish, a second connection sees another database and time comparisons go

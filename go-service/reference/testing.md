@@ -3,7 +3,8 @@
 Applies to the Go 1.27.1 toolchain with a go.mod `go` line of 1.26.0 or later, go-cmp v0.7.0,
 goleak v1.3.0, testcontainers-go v0.45.0 (compiled; run on v0.44.0) and modernc.org/sqlite v1.61.0
 unless a rule carries a version tag (tags and Reported-by labels as in the go-style skill,
-versions-tools). The [Fake time](#fake-time) rules were re-run on go1.27.4 and go1.26.11, the
+versions-tools). The [Fake time](#fake-time) rules were re-run on go1.27.4 and go1.26.11 (the
+same-instant and `synctest.Sleep` ones also on go1.27.5 and go1.26.12), the
 SQLite rows were last run on go1.27.3, the rest on go1.27.1 (not re-run). A recorder test passes on a handler the real
 server answers differently, a JSON test fails on formatting and passes on a lost digit, and a stuck
 test server hangs the package until `-timeout`. Table tests, helpers, `t.Context()`, the result

@@ -6,7 +6,7 @@ description: >
   ServeMux routes and patterns, handlers, JSON request and response bodies, middleware, server
   timeouts, graceful shutdown, signals, http.Client and Transport, database/sql, SQLite
   (modernc), PostgreSQL (pgx v5), transactions, goose migrations, JWT (golang-jwt), bcrypt, CORS
-  and cookies, env and viper config, slog, Prometheus, OpenTelemetry, container builds, daemons
+  and cookies, env and viper config, slog, Prometheus, OpenTelemetry, container builds, library CVEs, daemons
   that follow log files (rotation, fsnotify, checkpoints, batching, HTTP or Kafka sinks), Kafka
   (franz-go), Redis (go-redis), and httptest or synctest tests. Also use when a Go service "works
   but does the wrong thing" (a deploy that cuts requests, a route that returns 200 instead of 405,
@@ -33,18 +33,20 @@ reports), and with pgx v5.13.0, franz-go v1.22.4, go-redis v9.24.1, goose v3.30.
 v1.10.1 against PostgreSQL 17.11, Kafka 4.3 (3 brokers) and Redis Cluster 8.10 (PostgreSQL, Kafka,
 Redis, goose and daemon claims). Re-verified 2026-12-04 on go1.27.4 with otel v1.48.0 (the
 OpenTelemetry rules), chi v5.5.0 and echo v4.16.6 (the router notes), and on go1.27.1/1.27.2 for
-the patch-release bugs in the toolchain row. The server timeout, shutdown, panic and disconnect tables were last
-run on go1.27.3/1.26.10; each reference says what it did not re-run. Linux-only behaviour (inotify, cgroups, scratch images,
+the patch-release bugs in the toolchain row. Re-verified 2026-12-23 on go1.27.5/1.26.12 with x/crypto
+v0.62.0, golangci-lint v2.16.0, gopls v0.25.0 and franz-go v1.22.5: server timeouts, shutdown, body
+limits and drain, redirects, client timeout errors, rotation and restart of the file follower,
+bcrypt limits, cookies, lint reports, published advisories, and Kafka producing without a real broker (offsets and rebalances stay on v1.22.4). Each reference says what it did not re-run. Linux-only behaviour (inotify, cgroups, scratch images,
 systemd) is marked "(docs)" in the references.
 
 | Component | Baseline | Notes |
 |---|---|---|
-| Go toolchain | 1.27.4 (supported line: 1.26.11) | 1.27 drains small unread response bodies in the background after `Close` (reuse only once the drain ends); 1.26 sends 307 for mux redirects. Use at least 1.27.2 (1.26.9 on the 1.26 line): on go1.27.0–1.27.1 a body `Read` racing `Close` hung and an HTTP/2 request whose `:scheme` was not `https` arrived with `r.TLS == nil`; 1.26 patches before 1.26.9 share a `go vet` cache bug (go-style skill, versions-tools, patch releases) |
-| go.mod `go` line | 1.26.0 | x/sync v0.25.0, x/crypto v0.59.0, caarlos0/env v11.4.2 and modernc.org/sqlite v1.64.0 declare `go 1.26.0`, so `go mod tidy` rewrites a bare `go 1.26` |
+| Go toolchain | 1.27.5 (supported line: 1.26.12) | 1.27 drains small unread response bodies in the background after `Close` (reuse only once the drain ends); 1.26 sends 307 for mux redirects. Use at least 1.27.5 (1.26.12 on the 1.26 line): before it an `https://` proxy that speaks HTTP/2 could read https requests (no `CONNECT`, no TLS to the origin) and the compiler freezes some loop flags at false; on go1.27.0–1.27.1 a body `Read` racing `Close` hung and an HTTP/2 request whose `:scheme` was not `https` arrived with `r.TLS == nil`; 1.26 patches before 1.26.9 share a `go vet` cache bug (go-style skill, versions-tools, patch releases) |
+| go.mod `go` line | 1.26.0 | x/sync v0.25.0, x/crypto v0.62.0, caarlos0/env v11.4.2 and modernc.org/sqlite v1.64.0 declare `go 1.26.0`, so `go mod tidy` rewrites a bare `go 1.26` |
 | SQLite | modernc.org/sqlite v1.64.0 | Driver name `sqlite`; pure Go; SQLite 3.54.1 |
 | PostgreSQL | pgx/v5 v5.13.0 | Measured against PostgreSQL 17 |
-| Auth | golang-jwt/jwt/v5 v5.4.0, x/crypto v0.59.0 | bcrypt |
-| Messaging, cache | franz-go v1.22.4, go-redis/v9 v9.24.1 | Measured against Kafka 4.3 (3 brokers) and Redis Cluster 8; with `ContextTimeoutEnabled: true`, go-redis ≥9.24 reports a ctx deadline that expires during socket I/O as `context.DeadlineExceeded`; franz-go v1.22.4 calls `OnPartitionsLost` for a kicked member |
+| Auth | golang-jwt/jwt/v5 v5.4.0, x/crypto v0.62.0 | bcrypt |
+| Messaging, cache | franz-go v1.22.5, go-redis/v9 v9.24.1 | Measured against Kafka 4.3 (3 brokers) and Redis Cluster 8; with `ContextTimeoutEnabled: true`, go-redis ≥9.24 reports a ctx deadline that expires during socket I/O as `context.DeadlineExceeded`; franz-go ≥1.22.4 calls `OnPartitionsLost` for a kicked member (run on v1.22.4); up to v1.22.4 a wrong SASL password stayed silent with the default settings and `RecordDeliveryTimeout` counted from the `Timestamp` of the batch's first record |
 | Daemon | fsnotify v1.10.1, x/sync v0.25.0 | fsnotify measured on kqueue; inotify from docs |
 | Config, telemetry | caarlos0/env/v11 v11.4.2, viper v1.21.0, client_golang v1.25.0, otel v1.48.0, otelhttp v0.73.0 | From otel v1.48.0 the scheme of `OTEL_EXPORTER_OTLP_ENDPOINT` overrides `OTEL_EXPORTER_OTLP_INSECURE`; from v1.45.0 `WithEndpointURL` without a path posts to `/` |
 | Migrations, tests | goose/v3 v3.30.2, testcontainers-go v0.45.0, goleak v1.3.0 | goose v3.30.2 requires modernc.org/sqlite v1.62.0 or later |
@@ -53,6 +55,24 @@ systemd) is marked "(docs)" in the references.
 Version tags follow go-style: `(go ≥1.22)` for the module's `go` line, `(main go ≥1.25)` for
 GODEBUG behaviour, `(toolchain ≥1.27)`, and `(pgx v5.11)` style for libraries. The project's own
 go.mod, lint config and root `AGENTS.md`/`CLAUDE.md` win over this table.
+
+### Choosing a version
+
+What `govulncheck` reports and misses: go-style skill, "Choosing a version". Lowest versions outside
+every advisory published for these modules at the last verification:
+
+| Module | At least | Below it | `govulncheck` |
+|---|---|---|---|
+| pgx/v5 | v5.13.0 | SQL injection in simple-protocol batches and, from v5.9.0, `require_auth` and `channel_binding` not enforced (both fixed in v5.12.0); a panic on a short row from the server | nothing on v5.11.0 |
+| franz-go | v1.22.4 | oversized fields and requests encoded with a wrapped length | nothing on v1.22.3 |
+| otel OTLP exporters | trace and metric v1.48.0, log v0.24.0 (SDK, trace and baggage v1.47.0) | retry limit bypassed; invalid UTF-8 in a value drops the whole export batch | nothing on v1.47.0 and v0.23.0 |
+| golang-jwt/v5 | v5.2.2 | excessive memory while parsing a token header | reports v5.2.1 |
+| go-redis/v9 | v9.7.3, or v9.6.3 and v9.5.5 on their lines | from v9.5.1, replies out of order after a `CLIENT SETINFO` timeout | reports v9.7.2, and v9.5.5 too |
+
+A current library can still resolve an indirect module with an advisory: otlptracehttp v1.48.0 brings
+x/net v0.63.0, reported (exit 3) once the program passes the exporter to a tracer provider, until
+`go get golang.org/x/net@v0.64.0`; gin v1.12.0, echo v4.16.6 and viper
+v1.21.0 on their own bring older x/net, x/text or quic-go. Scan after every `go get`.
 
 ## Workflow
 
@@ -159,17 +179,18 @@ says which tool, if any, reports each one.
 - Agent leaves a pgx `QueryRow` unscanned or `SendBatch` unclosed - a pooled connection is held and `pool.Close()` blocks forever. See [postgres-pgx](reference/postgres-pgx.md).
 - Agent keeps franz-go's default autocommit, or closes without flushing - records are re-read after a clean restart, or dropped. See [kafka](reference/kafka.md).
 - Agent parses JWTs without `WithValidMethods` and `WithExpirationRequired` - other algorithms and tokens that never expire pass. See [security-auth](reference/security-auth.md#verifying-jwts).
-- Agent drops an attribute in slog `ReplaceAttr` with `slog.Attr{}` - on Go 1.22–1.27.4 an emptied group makes JSONHandler write invalid JSON (golang/go#81970, fixed for Go 1.28). See [config-observability](reference/config-observability.md#the-replaceattr-empty-group-bug).
+- Agent drops an attribute in slog `ReplaceAttr` with `slog.Attr{}` - on Go 1.22–1.27.5 an emptied group makes JSONHandler write invalid JSON (golang/go#81970, fixed for Go 1.28). See [config-observability](reference/config-observability.md#the-replaceattr-empty-group-bug).
 - Agent follows a log file with `bufio.Scanner` or watches the file instead of its directory - the follower stops or misses rotation with no error. See [daemon](reference/daemon.md#following-a-file).
 - Agent lets the tailer return `context.Canceled` on SIGTERM and treats `Canceled` as success - a final flush that failed exits 0 with nothing logged (or, if `main` logs every error, the log shows `context canceled` instead of the flush error). See [daemon](reference/daemon.md#process-structure).
 
 ## Maintaining this skill
 
-When bumping versions: update the table above, then grep this directory for `toolchain ≥`,
+When bumping versions: update the table above and the one in "Choosing a version" (read each
+repository's advisories, not only `govulncheck`), then grep this directory for `toolchain ≥`,
 `main go ≥`, `go ≥`, `1.27`, `1.28`, `GODEBUG`, `pgx v5`, `golang-jwt`, `franz-go`, `go-redis`,
 `modernc`, `fsnotify`, `goose`, `client_golang`, `otel`, `x/crypto`, `env v11`, `testcontainers`,
 `chi v5`, `echo v4`, `gin v1`, `#81970` and re-run each tagged statement. Re-run the body-drain measurements first (http-server's
 `MaxBytesReader` table, http-client's body drain); they changed between 1.26 and 1.27 and again in
 go1.26.11 (the server's post-handler drain), while the server timeout, shutdown and disconnect
-tables were identical on go1.26.10 and go1.27.3. Count the at-once reuse by server connections, as
+tables were identical on go1.26.10, go1.26.12, go1.27.3 and go1.27.5. Count the at-once reuse by server connections, as
 the tables do: `httptrace` `GotConnInfo.Reused` gives a much higher rate for the same runs.
