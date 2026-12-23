@@ -3,8 +3,8 @@
 Declarative transactions work through proxies. Most Kotlin-specific failures come from what the
 proxy cannot see: final members, self-calls, exception types that do not trigger rollback, and
 threads that change under coroutines. API names below were checked against Spring Framework 7.0 and
-7.1. Statements that name 7.1.0 (Boot 4.2.0) were re-run there; not re-run on 4.2: the
-`REQUIRES_NEW` pool exhaustion and the coroutine notes.
+7.1. Statements that name 7.1.0 (Boot 4.2.0) gave the same result on 7.1.1 (Boot 4.2.1); not re-run
+there: retries under JDK proxies and `@Async` on a transactional listener.
 
 Contents: [Boundaries](#boundaries) · [Proxy rules in Kotlin](#proxy-rules-in-kotlin) ·
 [Rollback rules](#rollback-rules) · [Propagation](#propagation) ·
@@ -39,9 +39,18 @@ class OrderService(
 - `readOnly = true` does not route to a replica by itself and is not an authorization mechanism. With
   JPA it **does** change behavior: Hibernate skips dirty-checking flushes (and PostgreSQL connections
   are set read-only). On a class annotated `@Transactional(readOnly = true)`, a new mutating method
-  without its own `@Transactional` inherits read-only: entity changes relying on dirty checking are
-  typically not flushed, while explicit modifying queries may still run or be rejected by the
-  database. Every write method on such a class needs an explicit `@Transactional`.
+  without its own `@Transactional` inherits read-only, and most writes in it are **lost without an
+  error**: a changed managed entity, `save()`, `saveAndFlush()` of an existing entity, `deleteById()`,
+  and a change or `save()` in a nested `REQUIRED` method (Boot 4.2.0 and 4.2.1, H2 and PostgreSQL 17).
+  `save()` of a new entity with an assigned ID even returns it. Statements sent at once (a
+  `@Modifying` query, JDBC, `saveAndFlush()` of a new entity, an `IDENTITY` insert) fail on PostgreSQL
+  ("cannot execute UPDATE in a read-only transaction") but **write on H2**, so an H2 test passes.
+  Every write method on such a class needs an explicit `@Transactional`. A `REQUIRES_NEW` call does
+  write, and a later transaction can save a returned **existing** entity; a **new** entity with
+  `@Version` that came back from such a `save()` already has version 0, so saving it later fails with
+  `ObjectOptimisticLockingFailureException`. With an `EntityManager` bound before the transaction
+  (Open EntityManager in View, on by default in Boot), an explicit `saveAndFlush()` of an existing
+  entity does write, while dirty changes are still dropped.
 - An inner `@Transactional` (default `REQUIRED`) **joins** an outer transaction and inherits its
   attributes. Annotating the inner method as writable does not lift an outer read-only transaction.
 - Dirty checking saves managed entities at commit; calling `save()` on an already-managed entity is
@@ -55,6 +64,15 @@ class OrderService(
 - Constraint violations and optimistic-lock conflicts usually surface at flush or commit, not at
   the line that changed the entity. Handle them at the caller of the transactional method, or call
   `flush()` deliberately where the error must be caught.
+
+- **`auto-commit=false` on the primary `DataSource` only: the second one does not roll back on Boot 4.2.0.**
+  With the default (`true`) on the second Hikari pool and both `EntityManagerFactory` beans built with
+  Boot's `EntityManagerFactoryBuilder`, the builder sets
+  `hibernate.connection.provider_disables_autocommit=true` for the
+  second `EntityManagerFactory` too, so each flushed statement commits by itself: after a rollback the
+  row was still there (H2 without an exception; PostgreSQL with "Unable to rollback against JDBC
+  Connection"). 4.2.1 reads the setting from the `DataSource` it is given. On 4.2.0, give both pools
+  the same setting; the reverse combination (only the second pool `false`) rolled back.
 
 ## Proxy rules in Kotlin
 
@@ -92,7 +110,7 @@ Choose one approach and apply it consistently:
    backs off, but class-based proxying does not change: it comes from `spring.aop.proxy-target-class`
    (default `true`), so `proxyTargetClass = true` on the annotation is not needed. A `@Transactional`
    bean implementing an interface stayed a CGLIB proxy, and an `IOException` rolled back (Boot 4.1.1,
-   4.1.3 and 4.2.0, measured).
+   4.1.3, 4.2.0 and 4.2.1, measured).
 2. Per method: `@Transactional(rollbackFor = [Exception::class])`.
 3. Convention: domain exceptions extend `RuntimeException`, and I/O exceptions are wrapped at the
    boundary.
@@ -125,9 +143,10 @@ Check which approach the project already uses before adding a new one.
 
 `REQUIRES_NEW` suspends the outer transaction **while keeping its connection**. Each request then
 holds two pooled connections. Under load, requests fill the pool with outer connections and wait
-forever for their inner ones, so everything times out (reproduced 10/10 at pool-size concurrency).
-Raising the pool size only moves the threshold. It also does not fix "inner committed, outer rolled
-back". Prefer moving the independent write **after** the outer commit, or into its own top-level call.
+for inner ones that nobody releases until `connection-timeout` (4 to 10 of 10 requests failed per
+round at pool-size concurrency; the others took a connection that a failed one gave back). Raising
+the pool size only moves the threshold. It also does not fix "inner committed, outer rolled back". Prefer
+moving the independent write **after** the outer commit, or into its own top-level call.
 
 Do not commit a success audit row in `REQUIRES_NEW`. If the outer transaction rolls back, the audit
 claims something that never happened.
@@ -160,6 +179,16 @@ class OrderStatusFacade(private val orderService: OrderService) {
 - Either way, the **caller** of the retrying method must not already hold a transaction. Each
   attempt would then join (`REQUIRED`) the caller's transaction, which is already rollback-only after
   the first failure (7.1.0: the second attempt joined and the call ended in `UnexpectedRollbackException`).
+- **A lost COMMIT reply makes `@Retryable` apply a committed transaction twice.** When the connection
+  breaks after the server committed, the commit throws, the default `@Retryable` (any exception)
+  retries, and the caller sees a normal return with two rows. With a unique key the caller gets
+  `DuplicateKeyException` for a write that succeeded (7.1.0 and 7.1.1 on PostgreSQL, the reply dropped
+  by a TCP proxy). Set `includes` to failures that prove a rollback, such as optimistic-lock
+  conflicts: then there was one row and the caller got the commit failure, whose outcome is unknown.
+  Where that must be retried too, make the unit idempotent: a client-supplied key with a unique
+  constraint, claimed in the same transaction as the write, returning the stored result on a duplicate
+  ([messaging-outbox](messaging-outbox.md)). A lookup before the insert was enough for the sequential
+  retry, but two concurrent requests both find nothing.
 - `maxRetries` counts retries **after** the first call: `maxRetries = 3` means up to 4 invocations.
   When `@Retryable` gives up, the caller receives the last original exception (not wrapped; 7.1.0).
 - On Framework 7.0.9 under JDK proxies (`spring.aop.proxy-target-class=false`), `@Retryable` and
@@ -179,7 +208,9 @@ class OrderStatusFacade(private val orderService: OrderService) {
   sit as suppressed exceptions on the `RetryException`, lost unless the facade copies them onto what it
   rethrows. Narrowing the parameter type to `Class<out Exception>` does not cover this case.
 - Retry only idempotent units. A unit that also sent an HTTP request or a message will send it again.
-- Cap contention on hot paths with `@ConcurrencyLimit` (same package) instead of retry storms.
+- Cap contention on hot paths with `@ConcurrencyLimit` (same package) instead of retry storms. By
+  default callers beyond the limit wait without a bound. Since 7.1.1, `accessTimeout = "200ms"` ends the
+  wait with `InvocationRejectedException`; `@Retryable` on the same method does not retry that rejection.
 
 ## After-commit side effects
 
@@ -307,7 +338,11 @@ transactionTemplate.executeWithoutResult { orderRepository.deleteById(id) }
   `kotlinx-coroutines-reactor`, the compiled method returns at its first suspension and the
   transaction ends there. With it on the classpath, Spring adapts the call to a deferred publisher,
   and the imperative advice can finish before the body even runs. In both cases part of the work runs
-  without the transaction, and no error is raised.
+  without the transaction, and no error is raised. Measured on Boot 4.2.1 (JDBC, two inserts, then a
+  throw): with the reactor module no transaction was active anywhere in the body and both rows stayed,
+  even when the body never suspended; without it, the transaction was gone after the first `delay` and
+  both rows stayed, while a body that did not suspend rolled back, so a test whose fake never
+  suspends passes.
 - Keep `@Transactional` JPA services blocking. Call them from coroutine code with
   `withContext(Dispatchers.IO) { orderService.submit(id) }` (or a virtual-thread executor), so the
   whole unit runs on one thread.
@@ -339,9 +374,14 @@ Transaction behavior is invisible to unit tests that construct the service direc
   caller's rollback-only transaction.
 - Agent reads `maxRetries` as total attempts - it is retries after the first call.
 - Agent adds a write method to a `@Transactional(readOnly = true)` class without its own
-  `@Transactional` - dirty-checked changes are typically not flushed.
+  `@Transactional` - entity changes, `save()` and `deleteById()` are dropped without an error, also in
+  nested `REQUIRED` calls.
+- Agent puts a bare `@Retryable` on a non-idempotent `@Transactional` method - a commit whose reply is
+  lost is run again and writes twice; narrow `includes`.
 - Agent uses `REQUIRES_NEW` inside request handling - two connections per request; pool deadlock
   under load.
+- Agent sets `auto-commit=false` on the primary pool only, with a second JPA `DataSource` on Boot 4.2.0 -
+  writes to the second database survive a rollback.
 - Agent treats `AFTER_COMMIT` as reliable messaging - use an outbox.
 - Agent makes a slow call (HTTP, mail) in a synchronous `AFTER_COMMIT` listener - the request's DB
   connection stays checked out until the listener returns.

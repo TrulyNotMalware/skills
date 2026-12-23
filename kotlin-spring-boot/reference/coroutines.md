@@ -6,7 +6,7 @@ R2DBC, reactive MongoDB, ...). Adding `suspend` to a JPA repository method does 
 non-blocking; JPA stays blocking. Supporting them does not make them the right
 default. Decide the concurrency model first, then follow the rules for that model. The Spring
 integration statements below were measured on Boot 4.2.0 (Framework 7.1.0) with kotlinx-coroutines
-1.11.0, and earlier on Boot 4.1; the `@KafkaListener` one was not re-run on 4.2.
+1.11.0, and earlier on Boot 4.1; the `@KafkaListener` and `@Async` ones were re-run on Boot 4.2.1.
 
 Contents: [Choose the concurrency model](#choose-the-concurrency-model) ·
 [Structured concurrency](#structured-concurrency) · [Cancellation](#cancellation) ·
@@ -183,7 +183,9 @@ class BackgroundJobs : DisposableBean {
   `TimeoutCancellationException`), while a blocking `@Scheduled` method's failure is logged at
   ERROR by `TaskUtils$LoggingErrorHandler` (Framework 7.1, Boot 4.2); alerts on ERROR lines miss the suspend jobs.
 - **`@KafkaListener`** `suspend fun` needs `reactor-core` and `kotlinx-coroutines-reactor`; without
-  them the container stops ([messaging-outbox](messaging-outbox.md#consuming)).
+  them the container stops. On Spring Kafka 4.2.0 a class-level listener with a `suspend`
+  `@KafkaHandler` commits the offset before the coroutine ends; 4.2.1 waits
+  ([messaging-outbox](messaging-outbox.md#consuming)).
 - **`@Async`** does not accept `suspend` functions: the context starts, and each call fails with
   "Invalid return type for async method (only Future and void supported)". Use a bean-owned scope
   instead (above).

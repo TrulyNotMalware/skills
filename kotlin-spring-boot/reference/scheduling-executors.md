@@ -3,8 +3,8 @@
 `@Scheduled` jobs, `@Async` and executor beans, jobs on several instances, and what changes when
 virtual threads are on. Bean and property names below were read from the Boot 4.1.1 and Framework
 7.0.9 sources; the `spring.task.*` properties are the same in the Boot 4.2.0 metadata. Statements that
-name 4.2.0 were re-run there; not re-run on 4.2: suspend and reactive `@Scheduled` methods, and
-context propagation. Shutdown ordering is in
+name 4.2.0 were re-run there; suspend and reactive `@Scheduled` methods and context propagation were
+run on 4.2.1. Shutdown ordering is in
 [config-observability](config-observability.md#graceful-shutdown).
 
 Contents: [Which scheduler runs `@Scheduled`](#which-scheduler-runs-scheduled) ·
@@ -29,7 +29,8 @@ The table is for ordinary blocking methods. A `suspend` or reactive (`Mono`/`Flu
 is subscribed on each trigger, and only `fixedDelay` waits for it to complete (Framework 7
 `ScheduledAnnotationReactiveSupport`), so its `fixedRate`/`cron` runs can overlap on the platform pool
 too when the body suspends (`delay`, non-blocking I/O); a body that blocks the thread does not
-overlap.
+overlap (Boot 4.2.1, `fixedRate = 100` with a 350 ms body on an 8-thread pool: 4 runs in flight for a
+`suspend` body with `delay` and for a `Mono`, 1 for a body that blocks and for `fixedDelay`).
 
 - **With the default pool size of 1, every job shares one thread.** On platform threads, set
   `spring.task.scheduling.pool.size` when jobs must not delay each other.
@@ -167,9 +168,10 @@ fun mailExecutor(builder: ThreadPoolTaskExecutorBuilder): ThreadPoolTaskExecutor
   its accessor registered ([config-observability](config-observability.md#observations-and-tracing)).
   Executors created with `Executors.new...()` or `ThreadPoolTaskExecutor()` directly get none of it.
   `@Scheduled` runs are not request-scoped anyway: on platform threads they restore the context of the
-  thread that registered the job (startup), and on virtual threads they get nothing, because
-  `SimpleAsyncTaskScheduler` applies no `TaskDecorator` to `fixedDelay` jobs and decorates
-  `fixedRate`/`cron` runs on its trigger thread. Open the span or MDC scope inside the job.
+  thread that registered the job (startup). On virtual threads a `fixedRate` run gets nothing, because
+  `SimpleAsyncTaskScheduler` decorates it on its trigger thread, and a `fixedDelay` run gets the
+  startup context from Framework 7.0.11 (Boot 4.1.3) and nothing before it (7.0.9 to 7.1.1 run). Open the
+  span or MDC scope inside the job.
 
 ## Testing
 

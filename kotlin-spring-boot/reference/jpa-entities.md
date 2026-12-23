@@ -1,10 +1,10 @@
 # JPA entities and repositories in Kotlin
 
 Spring Boot 4 manages Jakarta Persistence 3.2 and Hibernate ORM 7 (Boot 4.2.0: Hibernate 7.4.15,
-Spring Data JPA 4.2.0). Import `jakarta.persistence.*`, never `javax.persistence.*`. Do not declare
+Spring Data JPA 4.2.0; Boot 4.2.1: Hibernate 7.4.18, Spring Data JPA 4.2.1). Import `jakarta.persistence.*`,
+never `javax.persistence.*`. Do not declare
 Hibernate or JPA versions; let the Boot BOM manage them. Statements that name 7.4.15 or Spring Data
-JPA 4.2 were re-run there (H2 2.5 and PostgreSQL 17); new-entity detection and batch writes were not
-re-run on 4.2.
+JPA 4.2 were re-run there and again on Boot 4.2.1 with the same results (H2 2.5 and PostgreSQL 17).
 
 Contents: [Required build setup](#required-build-setup) · [Entity shape](#entity-shape) ·
 [Embeddables and value types](#embeddables-and-value-types) · [Relationships](#relationships) ·
@@ -22,6 +22,11 @@ generates no-arg constructors and, since Kotlin 2.3.20, also opens `Entity`/`Map
 `Embeddable` classes (checked with `javap` on Kotlin 2.5.0). Older Kotlin needs an explicit `allOpen` block. If entity classes end up final,
 Hibernate cannot create lazy proxies for to-one associations, and lazy loading quietly becomes eager
 or fails. Verify with `javap -p` on a compiled entity when unsure.
+
+A lambda passed to Hibernate's `session.doWork { }` or `doReturningWork { }` does not compile on Kotlin
+2.5.0 ("Type annotation class 'org.checkerframework.checker.nullness.qual.UnknownKeyFor' of the inferred
+type is inaccessible"; Hibernate 7.4.15 and 7.4.18). Add
+`compileOnly("org.checkerframework:checker-qual:3.55.1")` to that module.
 
 ## Entity shape
 
@@ -186,7 +191,7 @@ internal fun effectiveClass(o: Any): Class<*> =
     if (o is HibernateProxy) o.hibernateLazyInitializer.persistentClass else o.javaClass
 ```
 
-Verified on Hibernate 7.4.5 and 7.4.15 against a **detached, uninitialized** proxy: equal in both
+Verified on Hibernate 7.4.5, 7.4.15 and 7.4.18 against a **detached, uninitialized** proxy: equal in both
 directions, same hash, proxy stays uninitialized. Do not use `Hibernate.getClass()` or
 `Hibernate.getClassLazy()` here. Both need a session to resolve the real class of an uninitialized
 proxy and throw `LazyInitializationException` once it is detached ("Could not initialize proxy ... no
@@ -245,7 +250,8 @@ with `@EntityGraph` or `join fetch` for bounded graphs, or with a projection for
   PostgreSQL 17). Batch fetching (`@BatchSize`) after a paged parent query is a different mechanism.
   - Up to 7.3 (7.3.13 run), Hibernate loads every matching row and paginates in memory, logging
     HHH90003004. It throws instead when `hibernate.query.fail_on_pagination_over_collection_fetch=true`.
-  - From 7.4 (7.4.0, 7.4.5, 7.4.11 and 7.4.15 run; Boot 4.1.1 manages 7.4.5, Boot 4.2.0 7.4.15), it moves offset and limit into
+  - From 7.4 (7.4.0, 7.4.5, 7.4.11, 7.4.15 and 7.4.18 run; Boot 4.1.1 manages 7.4.5, Boot 4.2.1 7.4.18), it
+    moves offset and limit into
     a derived table over the root entity by default. Plain `join fetch` and `left join fetch`,
     `@EntityGraph` on a paged derived query, `distinct`, `Slice` and `Limit` all page in SQL and return
     complete collections, with no warning. It still pages in memory (warning or fail setting as above)
@@ -270,7 +276,7 @@ with `@EntityGraph` or `join fetch` for bounded graphs, or with a projection for
     sort), then fetch the graph `where o.id in :ids` without paging and restore the ID order in code
     (`in` does not preserve it). The ID query's filter must match the fetch's join: an ID without
     children has no row in an inner `join fetch` (below, `getValue` then throws). Use it below 7.4 and
-    for any of the shapes above (run on 7.3.13, 7.4.5 and 7.4.15, H2 and PostgreSQL).
+    for any of the shapes above (run on 7.3.13, 7.4.5, 7.4.15 and 7.4.18, H2 and PostgreSQL).
 
     ```kotlin
     // in OrderRepository (the interface above), same model: UUID ids, mapped name mutableItems
@@ -293,7 +299,8 @@ with `@EntityGraph` or `join fetch` for bounded graphs, or with a projection for
   loads each order with only the matching items, without a warning, and that truncated collection is
   what the persistence context holds: later code in the same transaction (`order.items.size`, a DTO
   mapping, even a later unfiltered fetch of the same order) sees the wrong children (Hibernate 7.4 up
-  to 7.4.15, H2 and PostgreSQL). Filter with `exists (select 1 from OrderItem x where x.order = o and ...)` and fetch the
+  to 7.4.18, H2 and PostgreSQL). Filter with `exists (select 1 from OrderItem x where x.order = o and ...)`
+  and fetch the
   collection unfiltered, or query the children directly.
 - **`join fetch` is an inner join.** Parents without children disappear from the result. Use
   `left join fetch` unless an empty collection should exclude the parent.
@@ -306,13 +313,13 @@ with `@EntityGraph` or `join fetch` for bounded graphs, or with a projection for
   `@Version`. Increment it in the query if concurrent editors must see the conflict.
 - `@Modifying(clearAutomatically = true)` detaches every managed entity. Anything pending on them is
   lost, including a `LockModeType.OPTIMISTIC_FORCE_INCREMENT` bump scheduled for commit (seen on
-  Hibernate 7.4 up to 7.4.15: the row updated, version unchanged; without `clearAutomatically` the
+  Hibernate 7.4 up to 7.4.18: the row updated, version unchanged; without `clearAutomatically` the
   bump survived). Do not combine the two in one transaction; run the bulk statement in its own unit or
   re-read afterwards.
 - `@Modifying(flushAutomatically = true)` flushes pending entity changes before the bulk statement.
   Use it with `clearAutomatically` when earlier writes in the same transaction must not be lost.
   It does not rescue commit-time actions such as the forced version increment above (version still
-  unchanged with both flags, 7.4.15).
+  unchanged with both flags, 7.4.18).
 
 ## Batch writes
 
@@ -327,7 +334,10 @@ spring:
 ```
 
 `GenerationType.IDENTITY` disables insert batching because Hibernate needs each generated key.
-Use UUIDs or pooled sequences on write-heavy tables.
+Use UUIDs or pooled sequences on write-heavy tables. With this configuration, `saveAll` of 20 new
+entities took 1 prepared statement for an assigned UUID with a null `@Version`, 20 with `IDENTITY`,
+and 21 for an assigned UUID without `@Version` (a `SELECT` per entity, then one batch; Hibernate 7.4.15 and
+7.4.18).
 
 ## New-entity detection
 

@@ -1,9 +1,11 @@
 # Kafka messaging, outbox, and CDC
 
-Spring Boot 4.2.0 manages Spring Kafka 4.2.0 and kafka-clients 4.4.0 (Boot 4.1: Spring Kafka 4.1,
-kafka-clients 4.2). Statements that name Spring Kafka 4.2.0 or kafka-clients 4.4 were re-run there
-against a 3-broker Kafka 4.3 cluster; not re-run on 4.2: the Kafka JSON mapper and Kotlin module
-note, and the outbox and CDC rules (they do not depend on the version). Design for
+Spring Boot 4.2.1 manages Spring Kafka 4.2.1 and kafka-clients 4.4.0 (4.2.0: Spring Kafka 4.2.0, same
+clients; Boot 4.1: Spring Kafka 4.1, kafka-clients 4.2). Statements that name Spring Kafka 4.2.0 or
+kafka-clients 4.4 were run there against a 3-broker Kafka 4.3 cluster, those that name 4.2.1 against a
+single Kafka 4.3 broker; the outbox and CDC rules do not depend on the version. **Several listener
+failures below lose or repeat records silently on 4.2.0 and are fixed in 4.2.1**, so take Boot 4.2.1
+before debugging them. Design for
 **at-least-once** delivery: every consumer must tolerate duplicates, and every "send" must be traced
 back to durable state.
 
@@ -90,13 +92,25 @@ class OrderEventsListener(private val handler: OrderEventHandler) {
   `NoClassDefFoundError` and **the whole listener container stops** (Spring Kafka 4.2.0 run: neither is
   pulled in by `spring-boot-starter-kafka`; with both added, the same listener processed every record). With them, Spring Kafka acknowledges
   the record only when the coroutine completes (possibly out of order), not when the method returns,
-  so the "commit follows return" rule below does not apply as is. This relies on the container's
+  so the "commit follows return" rule below does not apply as is. On Spring Kafka 4.2.0 this held only
+  for a `@KafkaListener` method: with the annotation on the class and a `suspend` `@KafkaHandler`, the
+  offset was committed while the coroutine was still suspended (a crash loses the record) and the
+  consumer went on polling; on 4.2.1 it waits like the method form. A `KafkaListenerErrorHandler` written
+  in Java that returns `null` for a `suspend` listener stopped delivery on 4.2.0 without a log line
+  (offset stuck at the failed record); 4.2.1 continues. A Kotlin handler cannot return `null` (compile
+  error); one that returns `Unit` continued on both. This relies on the container's
   acknowledgement supporting out-of-order commits (the default does); otherwise Spring Kafka only logs
   a warning and acknowledges immediately. Boot 4.2 adds
   `spring.kafka.listener.await-async-results-on-stop=true` (default `false`) to make a stopping
   container wait for those pending results, but only within the container's shutdown timeout (10 s
   by default; from the property metadata and source, not run). Prefer blocking listeners that
   call blocking services ([transactions](transactions.md#coroutines)).
+- **A `suspend` listener runs all records of one poll at the same time**, also records with the same key
+  in one partition, so per-key order is lost (Spring Kafka 4.2.0 and 4.2.1: three same-key records
+  delivered in one poll started within milliseconds of each other; the next poll waited for them). A
+  test that sends records one by one sees them in sequence. When order matters, use a blocking listener
+  or `spring.kafka.consumer.max-poll-records=1` (then each started after the previous one ended; not
+  for a class-level `suspend` handler on 4.2.0, where the next poll does not wait).
 - **A new consumer group starts at the end of the topic.** Boot does not set
   `spring.kafka.consumer.auto-offset-reset`, so Kafka's `latest` applies to a group with no committed
   offsets: a new listener, or a renamed `groupId`, skips everything already in the topic without an
@@ -140,7 +154,7 @@ fun kafkaErrorHandler(template: KafkaTemplate<Any, Any>) =
 
 - `DefaultErrorHandler` retries in-process with the given back-off, then calls the recoverer. Without
   a custom handler, Spring's default is 10 attempts in total (1 + 9 retries, no delay), then the
-  record is logged and skipped (Spring Kafka 4.2.0: 10 deliveries, then the next record). That is fast
+  record is logged and skipped (Spring Kafka 4.2.0 and 4.2.1: 10 deliveries, then the next record). That is fast
   but silent; configure a recoverer.
   In-process retries **sleep the consumer thread**. That delays every partition assigned to that
   consumer, not only the failing one. If processing plus back-off between two polls exceeds
@@ -153,8 +167,21 @@ fun kafkaErrorHandler(template: KafkaTemplate<Any, Any>) =
   does not support batch listeners or container-managed Kafka transactions. In Spring Kafka 4.1 and 4.2
   (compiled on 4.2.0) the back-off attribute is `backOff = BackOff(delay = 1000, multiplier = 2.0)`
   (`org.springframework.kafka.annotation.BackOff`), and `attempts` counts the first delivery.
+  On 4.2.0 a back-off longer than one day is ignored without a log line: with `delay = 172_800_000`
+  (two days) the retry ran after 0.5 s and the record was in the DLT within a second; 4.2.1 waits.
+- **A batch listener that throws `BatchListenerFailedException(message, index)` after a
+  `RecordFilterStrategy` or `BatchInterceptor` dropped a record before the failed one** dead-letters the
+  wrong record on 4.2.0: the index is applied to the unfiltered poll, so an already processed record
+  went to the DLT too (4.2.1: only the failed one). Pass the `ConsumerRecord` instead of the index; that was right
+  on both. Separately, for a batch listener that throws any other exception, `addRetryableExceptions(...)`
+  had no effect before 4.2.1 (a `ClassCastException` was dead-lettered on the first delivery).
 - Classify failures. Deterministic failures (parse errors, contract violations) are not retryable;
   register them with `addNotRetryableExceptions` so they go straight to the dead-letter topic.
+- On 4.2.0 classifying an exception doubles in cost per level of its cause chain (24 levels 0.4 s, 26
+  1.5 s, 27 2.9 s of a busy consumer thread; CVE-2026-59498), so a deeply wrapped exception can exceed
+  `max.poll.interval.ms`; 4.2.1 took under 1 ms.
+- With `group.protocol=consumer`, stopping a container on 4.2.0 calls a rebalance listener with revoked,
+  then `onPartitionsLost`, then revoked again for the same partitions; 4.2.1 calls revoked once.
 - **Deserialization failures happen before your listener runs.** Without `ErrorHandlingDeserializer`
   wrapping the real deserializer, a bad record fails every poll in a loop. Configure it:
   `spring.kafka.consumer.value-deserializer=org.springframework.kafka.support.serializer.ErrorHandlingDeserializer`
@@ -168,8 +195,8 @@ fun kafkaErrorHandler(template: KafkaTemplate<Any, Any>) =
   JSON template and unchanged through the map.
 - Dead-lettering breaks ordering for that key. Document how records are replayed from the DLT, and
   make replay an explicit, audited operation.
-- **An `Error` thrown out of a `@KafkaListener` never reaches the error handler** (spring-kafka 4.1.1
-  and 4.2.0; on 4.2.0 against a broker: no error-handler call, `ConsumerStoppedEvent` with `ERROR`, no
+- **An `Error` thrown out of a `@KafkaListener` never reaches the error handler** (spring-kafka 4.1.1,
+  4.2.0 and 4.2.1; on 4.2.0 against a broker: no error-handler call, `ConsumerStoppedEvent` with `ERROR`, no
   committed offset, and the same record stopped the container again after `start()`). This is the
   synchronous case: a listener that returns a `CompletableFuture` completed with an `Error` went to
   the error handler like an exception (its recoverer logged "Backoff none exhausted"), the container
@@ -337,6 +364,10 @@ Custom relay rules:
 - Agent sends dead-lettered `byte[]` values through a JSON template - they are silently Base64-corrupted.
 - Agent assumes Kafka's JSON deserializer uses Boot's `JsonMapper` - it builds its own; the Kotlin module must be on the classpath.
 - Agent writes a `suspend` `@KafkaListener` without Reactor bridge deps - the container stops on the first record.
+- Agent makes a `@KafkaListener` `suspend` and relies on per-key order - records of one poll run concurrently; use a blocking listener or `max-poll-records=1`.
+- Agent stays on Spring Kafka 4.2.0 with a `suspend` `@KafkaHandler` in a class-level `@KafkaListener` - offsets are committed before the coroutine ends; use 4.2.1 or put `@KafkaListener` on the method.
+- Agent reports a batch failure by index while a filter or interceptor drops records - on 4.2.0 the wrong record is dead-lettered; pass the `ConsumerRecord`.
+- Agent sets a `@RetryableTopic` delay above one day on 4.2.0 - it is skipped and the record goes to the DLT at once.
 - Agent forgets CDC tombstones and the relay's own update events - skip `null` values and non-`PENDING` after-images.
 - Agent puts `@Async` on a `BEFORE_COMMIT` staging listener, or stages with a plain `@EventListener` under an async multicaster - the row is written outside the publisher's transaction, or not at all.
 - Agent claims a batch and trusts the affected-row count - select the claimed rows by a claim token.
